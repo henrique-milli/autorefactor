@@ -76,7 +76,7 @@ def messy(x):
 
 
 def test_core_sensors_default_excludes_static() -> None:
-    cfg = AutorefactorConfig()
+    cfg = AutorefactorConfig(_env_file=None)
     assert "static.semgrep" not in cfg.enabled_sensors()
     assert "complexity" in cfg.enabled_sensors()
     assert cfg.enabled_sensors() == CORE_SENSORS
@@ -84,7 +84,7 @@ def test_core_sensors_default_excludes_static() -> None:
 
 def test_full_profile_includes_static(monkeypatch) -> None:
     monkeypatch.setenv("AUTOREFACTOR_PROFILE", "full")
-    cfg = AutorefactorConfig()
+    cfg = AutorefactorConfig(_env_file=None)
     assert cfg.enabled_sensors() == FULL_SENSORS
     assert "static.semgrep" in cfg.enabled_sensors()
 

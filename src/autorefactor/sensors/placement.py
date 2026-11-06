@@ -16,7 +16,7 @@ from autorefactor.domain import (
 )
 from autorefactor.index.hierarchy import simple_name
 from autorefactor.sensors.base import AnalysisContext
-from autorefactor.sensors.similarity import _is_low_signal, cosine, is_test_path
+from autorefactor.sensors.similarity import _is_low_signal, is_test_path
 
 # Roles that must not be mixed by embedding-only placement moves.
 _DTO_SUFFIXES = (

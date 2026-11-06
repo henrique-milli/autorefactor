@@ -48,11 +48,10 @@ def next_for_display(
         ]
         pending.sort(key=lambda c: -c.confidence)
         window_ids = {c.id for c in pending[:display_limit]}
-        # Temporarily filter by rewriting store view
+        # Limit the in-memory view without rewriting the queue
         filtered = [c for c in items if c.id in window_ids or c.status not in {
             ChangesetStatus.PENDING, ChangesetStatus.IN_PROGRESS
         }]
-        tmp = ChangesetStore(store_path)
         # Use in-memory next without rewriting disk
         class _View(ChangesetStore):
             def load(self_inner):  # noqa: N805

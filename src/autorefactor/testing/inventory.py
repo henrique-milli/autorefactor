@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from autorefactor.config import IGNORE_DIR_NAMES
+from autorefactor.extract.base import iter_source_files
 
 TEST_NAME_HINTS = (
     "test_",
@@ -23,15 +23,9 @@ def looks_like_test_path(path: str) -> bool:
 
 def inventory_test_files(repos: list[Path]) -> list[str]:
     found: list[str] = []
-    suffixes = {".py", ".java", ".ts", ".tsx", ".js", ".jsx", ".go"}
+    suffixes = (".py", ".java", ".ts", ".tsx", ".js", ".jsx", ".go")
     for repo in repos:
-        for path in repo.rglob("*"):
-            if not path.is_file():
-                continue
-            if any(part in IGNORE_DIR_NAMES for part in path.parts):
-                continue
-            if path.suffix.lower() not in suffixes:
-                continue
+        for path in iter_source_files(repo, suffixes):
             rel = f"{repo.name}/{path.relative_to(repo)}"
             if looks_like_test_path(rel):
                 found.append(rel)

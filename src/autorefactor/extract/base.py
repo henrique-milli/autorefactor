@@ -3,8 +3,9 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Protocol
 
-from autorefactor.config import IGNORE_DIR_NAMES, MAX_SOURCE_CHARS
+from autorefactor.config import MAX_SOURCE_CHARS
 from autorefactor.models import CodeSpan, CodeUnit, UnitKind, content_hash, unit_id
+from autorefactor.workspace_sync import list_workspace_files
 
 
 def truncate(text: str, limit: int = MAX_SOURCE_CHARS) -> str:
@@ -50,15 +51,11 @@ def make_unit(
 
 
 def iter_source_files(repo_path: Path, suffixes: tuple[str, ...]) -> list[Path]:
-    files: list[Path] = []
-    for path in repo_path.rglob("*"):
-        if not path.is_file():
-            continue
-        if any(part in IGNORE_DIR_NAMES for part in path.parts):
-            continue
-        if path.suffix.lower() in suffixes:
-            files.append(path)
-    return sorted(files)
+    return [
+        repo_path / rel
+        for rel in list_workspace_files(repo_path)
+        if Path(rel).suffix.lower() in suffixes
+    ]
 
 
 class LanguageExtractor(Protocol):

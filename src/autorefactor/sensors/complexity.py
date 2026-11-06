@@ -6,7 +6,6 @@ from tree_sitter import Language, Node, Parser
 
 from autorefactor.domain import (
     AnalysisGoal,
-    CodeUnit,
     Finding,
     Severity,
     SuggestedAction,

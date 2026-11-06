@@ -8,7 +8,7 @@ from pathlib import Path
 
 from autorefactor.models import CodeUnit, TestGap, TestPlan, UnitKind
 from autorefactor.paths import resolve_repo_file
-from autorefactor.testing.gaps import _class_name, suggested_test_path
+from autorefactor.testing.gaps import _class_name
 
 
 def _python_import_path(unit: CodeUnit) -> str | None:

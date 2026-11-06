@@ -6,7 +6,7 @@ from pathlib import Path
 from typing import Any
 
 from autorefactor.artifacts import layout_for
-from autorefactor.changesets import ChangesetStatus, ChangesetStore
+from autorefactor.changesets import Changeset, ChangesetStatus, ChangesetStore
 from autorefactor.config_store import (
     get_setup_requirements,
     load_merged_config,
@@ -703,7 +703,6 @@ def tool_get_report(
 
 
 def _queue_store(out_dir: Path) -> ChangesetStore:
-    from autorefactor.queue import load_queue
 
     v2 = out_dir / "queue" / "changesets.json"
     compat = out_dir / "changesets" / "queue.json"

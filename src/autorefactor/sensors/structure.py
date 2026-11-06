@@ -19,6 +19,7 @@ from autorefactor.index.hierarchy import simple_name
 from autorefactor.sensors.anchors import production_type_for_repo, resolve_file_unit
 from autorefactor.sensors.base import AnalysisContext
 from autorefactor.sensors.similarity import LOW_SIGNAL_NAMES, is_test_path
+from autorefactor.workspace_sync import list_workspace_files
 
 _TRIVIAL_DUP_NAMES = LOW_SIGNAL_NAMES | frozenset(
     {
@@ -409,38 +410,37 @@ def _committed_secret_findings(
     known: set[str],
 ) -> list[Finding]:
     findings: list[Finding] = []
-    for pattern in ("**/application*.yml", "**/application*.yaml", "**/application*.properties"):
-        for path in repo_path.glob(pattern):
-            if not path.is_file():
-                continue
-            rel = str(path.relative_to(repo_path)).replace("\\", "/")
-            if rel.startswith(("target/", "build/")) or "/target/" in rel:
-                continue
-            text = _read_repo_text(path)
-            scrubbed = _PLACEHOLDER.sub("", text)
-            if not _MONGO_SECRET.search(scrubbed):
-                continue
-            unit = resolve_file_unit(ctx, repo_name, rel)
-            if unit is None:
-                continue
-            f = try_make_finding(
-                id=content_hash(f"structure:committed_secret:{repo_name}:{rel}"),
-                goal=AnalysisGoal.STRUCTURE,
-                sensor="structure",
-                severity=Severity.HIGH,
-                title=f"Committed credential default in `{rel}` ({repo_name})",
-                evidence=(
-                    f"`{rel}` embeds mongodb URI credentials or password= literal (not ${{…}} placeholder) — "
-                    "rotate secret and externalize via env/vault."
-                ),
-                unit_ids=[unit.id],
-                action_hint=SuggestedAction.DOCUMENT,
-                score=0.92,
-                metadata={"kind": "committed_secret", "repo": repo_name, "path": rel},
-                known_ids=known,
-            )
-            if f:
-                findings.append(f)
+    for path in iter_source_files(repo_path, (".yml", ".yaml", ".properties")):
+        if not path.name.startswith("application"):
+            continue
+        rel = str(path.relative_to(repo_path)).replace("\\", "/")
+        if rel.startswith(("target/", "build/")) or "/target/" in rel:
+            continue
+        text = _read_repo_text(path)
+        scrubbed = _PLACEHOLDER.sub("", text)
+        if not _MONGO_SECRET.search(scrubbed):
+            continue
+        unit = resolve_file_unit(ctx, repo_name, rel)
+        if unit is None:
+            continue
+        f = try_make_finding(
+            id=content_hash(f"structure:committed_secret:{repo_name}:{rel}"),
+            goal=AnalysisGoal.STRUCTURE,
+            sensor="structure",
+            severity=Severity.HIGH,
+            title=f"Committed credential default in `{rel}` ({repo_name})",
+            evidence=(
+                f"`{rel}` embeds mongodb URI credentials or password= literal (not ${{…}} placeholder) — "
+                "rotate secret and externalize via env/vault."
+            ),
+            unit_ids=[unit.id],
+            action_hint=SuggestedAction.DOCUMENT,
+            score=0.92,
+            metadata={"kind": "committed_secret", "repo": repo_name, "path": rel},
+            known_ids=known,
+        )
+        if f:
+            findings.append(f)
     return findings
 
 
@@ -452,7 +452,12 @@ def _readme_consistency_findings(
 ) -> list[Finding]:
     findings: list[Finding] = []
     readmes: list[tuple[str, str, Path]] = []
-    for path in [repo_path / "README.md", *repo_path.rglob("README*.md")]:
+    paths = [
+        repo_path / rel for rel in list_workspace_files(repo_path)
+        if Path(rel).match("README*.md")
+    ]
+    paths.sort(key=lambda path: (path != repo_path / "README.md", path))
+    for path in paths:
         if not path.is_file():
             continue
         rel = str(path.relative_to(repo_path)).replace("\\", "/")
@@ -525,14 +530,14 @@ def _dead_api_findings(
 ) -> list[Finding]:
     findings: list[Finding] = []
     main_sources: dict[str, str] = {}
-    for p in repo_path.rglob("*.java"):
+    for p in iter_source_files(repo_path, (".java",)):
         rel = str(p.relative_to(repo_path)).replace("\\", "/")
         if "src/main/" not in rel:
             continue
         main_sources[rel] = _read_repo_text(p)
     test_java = "\n".join(
         _read_repo_text(p)
-        for p in repo_path.rglob("*.java")
+        for p in iter_source_files(repo_path, (".java",))
         if "src/test/" in str(p.relative_to(repo_path)).replace("\\", "/") and p.is_file()
     )
     by_id = {u.id: u for u in units}
@@ -593,6 +598,11 @@ def _dead_api_findings_ts(
     if not test_sources or not main_sources:
         return []
     test_blob = "\n".join(test_sources.values())
+    test_symbols = {
+        name
+        for match in re.findall(r"\b(\w+)\s*\(|<(\w+)\b", test_blob)
+        for name in match if name
+    }
 
     findings: list[Finding] = []
     for unit in units:
@@ -606,7 +616,10 @@ def _dead_api_findings_ts(
         if sym.lower() in _TRIVIAL_DUP_NAMES:
             continue
         # Test usage: a call site or JSX usage — never bare word collisions.
-        if not re.search(rf"\b{re.escape(sym)}\s*\(|<{re.escape(sym)}\b", test_blob):
+        if re.fullmatch(r"\w+", sym):
+            if sym not in test_symbols:
+                continue
+        elif not re.search(rf"\b{re.escape(sym)}\s*\(|<{re.escape(sym)}\b", test_blob):
             continue
         unit_rel = unit.path.replace("\\", "/")
         # Production usage is lenient (word boundary) so value references count too.
@@ -695,7 +708,6 @@ def _repo_hygiene_findings(
     findings: list[Finding] = []
     for repo_path in ctx.repos:
         repo_name = repo_path.name
-        uid = _repo_unit_id(units, repo_name)
         findings.extend(_committed_secret_findings(ctx, repo_path, repo_name, known))
         prod = production_type_for_repo(ctx, repo_name)
         readme_uid = prod.id if prod is not None else None

@@ -349,3 +349,20 @@ def test_repo_root_still_uses_git_list(tmp_path: Path) -> None:
     files = list_workspace_files(repo)
     assert "keep.py" in files
     assert "secret.env" not in files
+
+
+def test_tracked_secrets_and_generated_files_are_filtered(tmp_path: Path) -> None:
+    repo = tmp_path / "repo"
+    _make_repo(repo)
+    for rel in ("src/main.py", ".env", ".env.local", ".env.example", ".next/server/app.js"):
+        path = repo / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("value\n", encoding="utf-8")
+    _git(repo, "add", "-A")
+    assert list_workspace_files(repo) == [".env.example", "src/main.py"]
+
+
+def test_walk_prunes_symlink_cycles(tmp_path: Path) -> None:
+    (tmp_path / "main.py").write_text("pass\n", encoding="utf-8")
+    (tmp_path / "loop").symlink_to(tmp_path, target_is_directory=True)
+    assert list_workspace_files(tmp_path) == ["main.py"]

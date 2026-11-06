@@ -19,6 +19,7 @@ from autorefactor.domain import (
 from autorefactor.enrich.unit_match import units_covering_line
 from autorefactor.sensors.anchors import production_type_for_repo
 from autorefactor.sensors.base import AnalysisContext
+from autorefactor.workspace_sync import list_workspace_files
 
 _APPLICATION_PATH = re.compile(r"Application\.(java|kt)$", re.IGNORECASE)
 _EXCEPTION_PATH = re.compile(r"Exception\.(java|kt)$", re.IGNORECASE)
@@ -91,25 +92,20 @@ def coverage_tool_configured(repo: Path) -> bool:
             for token in ("istanbul", '"nyc"', '"c8"', "'nyc'", "'c8'", "vitest")
         )
 
-    # Nested Maven / Gradle modules (capped)
-    for pattern in ("pom.xml", "build.gradle", "build.gradle.kts"):
-        for path in repo.rglob(pattern):
-            if checked >= max_files:
-                break
-            # Skip huge generated trees
-            parts = set(path.parts)
-            if parts & {"node_modules", "target", "build", ".git"}:
-                continue
-            checked += 1
-            try:
-                text = path.read_text(encoding="utf-8", errors="ignore").lower()
-            except OSError:
-                continue
-            if path.name == "pom.xml" or path.name.startswith("build.gradle"):
-                if _text_has_java_coverage(text):
-                    return True
+    # Nested Maven / Gradle modules (capped), using the indexed file set.
+    for rel in list_workspace_files(repo):
+        path = repo / rel
+        if path.name not in {"pom.xml", "build.gradle", "build.gradle.kts"}:
+            continue
         if checked >= max_files:
             break
+        checked += 1
+        try:
+            text = path.read_text(encoding="utf-8", errors="ignore").lower()
+        except OSError:
+            continue
+        if _text_has_java_coverage(text):
+            return True
 
     pkg = repo / "package.json"
     if pkg.exists():

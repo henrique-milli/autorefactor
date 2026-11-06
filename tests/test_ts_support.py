@@ -3,6 +3,8 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
+import pytest
+
 from autorefactor.config import AutorefactorConfig
 from autorefactor.domain import CodeSpan, CodeUnit, UnitKind, content_hash
 from autorefactor.extract.typescript import TypeScriptExtractor
@@ -108,7 +110,16 @@ def test_identity_helpers_ts_branch() -> None:
     )
 
 
-def test_dead_api_ts_flags_test_only_symbol(tmp_path: Path) -> None:
+@pytest.mark.parametrize(("symbol", "usage", "expected"), [
+    ("orphan", "orphan();", True),
+    ("orphan", "orphan \n ();", True),
+    ("Orphan", "<Orphan />;", True),
+    ("orphan$", "orphan$();", True),
+    ("orphan", "const value = orphan;", False),
+])
+def test_dead_api_ts_flags_test_only_symbol(
+    tmp_path: Path, symbol: str, usage: str, expected: bool,
+) -> None:
     repo = tmp_path / "app"
     _write(repo, "src/lib.ts", "export function usedEverywhere() { return 1; }\n")
     _write(
@@ -120,8 +131,8 @@ def test_dead_api_ts_flags_test_only_symbol(tmp_path: Path) -> None:
     _write(
         repo,
         "src/lib.test.ts",
-        'import { orphan, usedEverywhere } from "./lib";\n'
-        'test("x", () => {\n  orphan();\n  usedEverywhere();\n});\n',
+        f'import {{ {symbol}, usedEverywhere }} from "./lib";\n'
+        f'test("x", () => {{\n  {usage}\n  usedEverywhere();\n}});\n',
     )
 
     def fn(path: str, name: str) -> CodeUnit:
@@ -140,12 +151,13 @@ def test_dead_api_ts_flags_test_only_symbol(tmp_path: Path) -> None:
 
     units = [
         fn("src/lib.ts", "usedEverywhere"),
-        fn("src/lib.ts", "orphan"),
+        fn("src/lib.ts", symbol),
         fn("src/app.ts", "run"),
     ]
     findings = _dead_api_findings_ts(units, repo, "app", known={u.id for u in units})
-    assert len(findings) == 1
-    assert findings[0].metadata["symbol"] == "orphan"
+    assert len(findings) == int(expected)
+    if expected:
+        assert findings[0].metadata["symbol"] == symbol
 
 
 def test_suggested_test_path_react_component() -> None:

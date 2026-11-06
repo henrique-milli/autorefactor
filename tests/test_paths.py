@@ -166,3 +166,26 @@ def test_run_label_does_not_match_generic_ar_eval_source(tmp_path: Path, monkeyp
     write_run_identity(old, retest)
     # After rewriting identity to the retest workspace, labels match.
     assert _run_label_matches(old, retest) is True
+
+
+def test_same_label_does_not_reuse_another_checkout(tmp_path: Path, monkeypatch) -> None:
+    from autorefactor.paths import write_run_identity
+
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    first = tmp_path / "first" / "app"
+    second = tmp_path / "second" / "app"
+    first.mkdir(parents=True)
+    second.mkdir(parents=True)
+    old = default_run_dir(first)
+    write_run_identity(old, first)
+    (old / "queue").mkdir()
+    (old / "queue/changesets.json").write_text('{"changesets": [{"status": "pending"}]}')
+    assert resolve_out_dir(second, None) == default_run_dir(second)
+
+
+def test_legacy_list_queue_is_readable(tmp_path: Path) -> None:
+    from autorefactor.paths import _run_has_populated_queue
+
+    (tmp_path / "queue").mkdir()
+    (tmp_path / "queue/changesets.json").write_text('[{"status": "pending"}]')
+    assert _run_has_populated_queue(tmp_path)

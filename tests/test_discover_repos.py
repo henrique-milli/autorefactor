@@ -53,3 +53,36 @@ def test_single_root_without_marked_children(tmp_path: Path) -> None:
 
     repos = AutorefactorConfig(workspace=tmp_path).discover_repos()
     assert repos == [tmp_path]
+
+
+def test_workspace_ignores_unmarked_siblings(tmp_path: Path) -> None:
+    _write(tmp_path, "app/.git/HEAD")
+    _write(tmp_path, "notes/readme.md")
+    _write(tmp_path, "test-results/report.json")
+    assert AutorefactorConfig(workspace=tmp_path).discover_repos() == [tmp_path / "app"]
+
+
+def test_project_manifest_keeps_root_sources(tmp_path: Path) -> None:
+    _write(tmp_path, "package.json")
+    _write(tmp_path, "web/package.json")
+    _write(tmp_path, "src/main.py")
+    assert AutorefactorConfig(workspace=tmp_path).discover_repos() == [tmp_path]
+
+
+def test_plain_source_folder_is_single_project(tmp_path: Path) -> None:
+    _write(tmp_path, "src/main.py")
+    assert AutorefactorConfig(workspace=tmp_path).discover_repos() == [tmp_path]
+
+
+def test_excluding_all_repos_does_not_scan_the_parent(tmp_path: Path) -> None:
+    _write(tmp_path, "alpha/.git/HEAD")
+    _write(tmp_path, "beta/package.json")
+    config = AutorefactorConfig(workspace=tmp_path, exclude_repos="alpha,beta")
+    assert config.discover_repos() == []
+
+
+def test_monorepo_keeps_nested_git_package(tmp_path: Path) -> None:
+    _write(tmp_path, "pnpm-workspace.yaml")
+    _write(tmp_path, "package.json")
+    _write(tmp_path, "packages/.git/HEAD")
+    assert AutorefactorConfig(workspace=tmp_path).discover_repos() == [tmp_path]

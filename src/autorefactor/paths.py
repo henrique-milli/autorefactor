@@ -6,7 +6,6 @@ import re
 from pathlib import Path
 from typing import Any
 
-
 SYNC_META_NAME = ".autorefactor-sync.json"
 _EVAL_SNAPSHOT_NAME = ".ar_eval_snapshot.json"
 _GENERIC_WORKSPACE_NAMES = frozenset({"active", "workspace", "out", "app", "src"})
@@ -144,14 +143,9 @@ def _find_newest_episode_run_dir(episode_label: str) -> Path | None:
 def _run_label_matches(run_dir: Path, workspace: Path) -> bool:
     want = run_identity_for_workspace(workspace)
     ident = load_run_identity(run_dir)
-    want_label = safe_slug_part(str(want.get("label") or ""))
-    run_label = safe_slug_part(str(ident.get("label") or ""))
-    if want_label and run_label == want_label:
-        return True
-    if run_dir.name == want.get("slug"):
-        return True
-    # Do not match generic sources (ar_eval/sync) — that reuses janus-bonus-* for loop-retest-*.
-    return False
+    # Labels are display names; distinct checkouts can share one.
+    run_key = ident.get("key") or ident.get("source") or ident.get("workspace")
+    return run_key == want["key"] or run_dir.name == want["slug"]
 
 
 def _run_has_populated_queue(run_dir: Path) -> bool:
@@ -166,7 +160,7 @@ def _run_has_populated_queue(run_dir: Path) -> bool:
             data = json.loads(path.read_text(encoding="utf-8"))
         except (OSError, json.JSONDecodeError):
             continue
-        items = data.get("changesets", data if isinstance(data, list) else [])
+        items = data.get("changesets", []) if isinstance(data, dict) else data
         if not isinstance(items, list):
             continue
         for raw in items:

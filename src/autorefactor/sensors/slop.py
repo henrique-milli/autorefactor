@@ -2,13 +2,10 @@
 
 from __future__ import annotations
 
-import os
 import re
 from collections import Counter, defaultdict
-
 from pathlib import Path
 
-from autorefactor.config import IGNORE_DIR_NAMES
 from autorefactor.domain import (
     AnalysisGoal,
     CodeUnit,
@@ -19,6 +16,7 @@ from autorefactor.domain import (
     content_hash,
     try_make_finding,
 )
+from autorefactor.extract.base import iter_source_files
 from autorefactor.fingerprint import candidate_pairs, fingerprints_for_source
 from autorefactor.index.hierarchy import simple_name
 from autorefactor.sensors.base import AnalysisContext, Sensor
@@ -166,16 +164,9 @@ def _collect_identity_findings(ctx: AnalysisContext, known: set[str]) -> list[Fi
 
 def _iter_src_main_java(repo: Path):
     """Yield ``*.java`` under ``src/main`` only, pruning ignored build dirs."""
-    for main in repo.glob("**/src/main"):
-        # Skip anything under target/build/node_modules even if named src/main.
-        parts = set(main.parts)
-        if parts & IGNORE_DIR_NAMES:
-            continue
-        for dirpath, dirnames, filenames in os.walk(main):
-            dirnames[:] = [d for d in dirnames if d not in IGNORE_DIR_NAMES and not d.startswith(".")]
-            for name in filenames:
-                if name.endswith(".java"):
-                    yield Path(dirpath) / name
+    for path in iter_source_files(repo, (".java",)):
+        if "src/main/" in path.relative_to(repo).as_posix():
+            yield path
 
 
 def _read_text(path: Path, limit: int = 500_000) -> str:

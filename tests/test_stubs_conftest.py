@@ -3,8 +3,7 @@ from __future__ import annotations
 from pathlib import Path
 
 from autorefactor.domain import CodeSpan, CodeUnit, TestGap, UnitKind, content_hash, unit_id
-from autorefactor.testing.stubs import write_python_characterization_stub, write_skip_llm_test_stubs
-from autorefactor.models import TestPlan
+from autorefactor.testing.stubs import write_python_characterization_stub
 
 
 def _gap(uid: str, qname: str, path: str = "alpha/util.py") -> tuple[TestGap, CodeUnit]:

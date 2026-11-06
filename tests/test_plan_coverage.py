@@ -30,11 +30,6 @@ def _finding(fid: str, uid: str, goal: AnalysisGoal = AnalysisGoal.STRUCTURE) ->
 
 
 def test_split_oversized_components_by_goal_and_size() -> None:
-    findings = [
-        _finding(f"s{i}", f"u{i}", AnalysisGoal.STRUCTURE) for i in range(10)
-    ] + [
-        _finding(f"m{i}", f"u{i}", AnalysisGoal.METHOD_SIMILARITY) for i in range(5)
-    ]
     # Force one mega component via shared unit
     mega = [_finding(f"x{i}", "shared", AnalysisGoal.STRUCTURE) for i in range(20)]
     for i, f in enumerate(mega):

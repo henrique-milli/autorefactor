@@ -13,29 +13,6 @@ from autorefactor.paths import SYNC_META_NAME, load_run_identity, load_sync_meta
 
 _EVAL_SNAPSHOT_NAME = ".ar_eval_snapshot.json"
 
-_SKIP_DIR = {
-    ".git",
-    ".hg",
-    ".svn",
-    ".idea",
-    ".vscode",
-    "node_modules",
-    "target",
-    "build",
-    "dist",
-    ".venv",
-    "venv",
-    "__pycache__",
-    ".tox",
-    ".mypy_cache",
-    ".pytest_cache",
-    ".autorefactor",
-    ".autorefactor-data",
-    ".gradle",
-    "out",
-}
-
-
 def _run_has_analyze_artifacts(out_dir: Path) -> bool:
     """Compat wrapper for older environments missing `paths.run_has_analyze_artifacts`."""
     try:
@@ -56,56 +33,23 @@ def _run_has_analyze_artifacts(out_dir: Path) -> bool:
 
 
 def workspace_content_fingerprint(workspace: Path) -> str:
-    """Fingerprint the synced workspace tree (paths + size + content hash).
+    """Hash working-tree content using the same file selection as sync and extraction."""
+    from autorefactor.workspace_sync import list_workspace_files
 
-    Uses content hashes (not mtime) so analyze/sync re-reads of unchanged files
-    do not flip ``fresh=false`` / ``content_changed``. Skip rules match extract
-    ``repo_fingerprint``. For multi-repo layouts (immediate child dirs that look
-    like repos), hashes each child; otherwise hashes the workspace root once.
-    """
     root = Path(workspace).expanduser().resolve()
     h = hashlib.sha256()
     if not root.is_dir():
         return h.hexdigest()
-
-    children = sorted(
-        p for p in root.iterdir() if p.is_dir() and not p.name.startswith(".") and p.name != "node_modules"
-    )
-    # Heuristic: multi-repo if ≥2 code-ish children with manifests/src
-    multi = []
-    for child in children:
-        if any(
-            (child / name).exists()
-            for name in ("pom.xml", "build.gradle", "package.json", "go.mod", "pyproject.toml", "src")
-        ):
-            multi.append(child)
-    targets = multi if len(multi) >= 2 else [root]
-
-    for target in targets:
-        h.update(target.name.encode("utf-8", errors="replace"))
+    for rel in list_workspace_files(root):
+        if Path(rel).name in {_EVAL_SNAPSHOT_NAME, SYNC_META_NAME}:
+            continue
+        try:
+            data = (root / rel).read_bytes()
+        except OSError:
+            continue
+        h.update(rel.encode("utf-8", errors="replace"))
         h.update(b"\0")
-        for path in sorted(target.rglob("*")):
-            if not path.is_file():
-                continue
-            rel_parts = path.relative_to(target).parts
-            if any(p in _SKIP_DIR or p.startswith(".") for p in rel_parts[:-1]):
-                continue
-            try:
-                rel = str(path.relative_to(target)).replace("\\", "/")
-                if rel == _EVAL_SNAPSHOT_NAME or rel.endswith(f"/{_EVAL_SNAPSHOT_NAME}"):
-                    continue
-                if rel == SYNC_META_NAME or rel.endswith(f"/{SYNC_META_NAME}"):
-                    continue
-                st = path.stat()
-                data = path.read_bytes()
-            except OSError:
-                continue
-            h.update(rel.encode("utf-8", errors="replace"))
-            h.update(b"\0")
-            h.update(str(st.st_size).encode())
-            h.update(b"\0")
-            h.update(hashlib.sha256(data).digest())
-            h.update(b"\n")
+        h.update(hashlib.sha256(data).digest())
         h.update(b"\n")
     return h.hexdigest()
 

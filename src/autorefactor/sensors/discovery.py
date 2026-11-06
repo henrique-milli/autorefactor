@@ -5,7 +5,7 @@ from collections.abc import Callable
 from importlib.metadata import entry_points
 
 from autorefactor.config import STATIC_SENSOR_IDS
-from autorefactor.domain import FOCUS_GOALS, AnalysisGoal, Finding, SensorReport
+from autorefactor.domain import FOCUS_GOALS, Finding, SensorReport
 from autorefactor.sensors.base import AnalysisContext, Sensor, SensorRunResult
 
 

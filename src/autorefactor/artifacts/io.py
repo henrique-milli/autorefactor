@@ -7,13 +7,11 @@ from autorefactor.artifacts.paths import ArtifactLayout, layout_for
 from autorefactor.index.store import IndexStore, write_jsonl_units
 from autorefactor.models import (
     AnalysisArtifacts,
-    AnalyzerRunNote,
     CodeUnit,
     ConfirmedFinding,
     CoverageSnapshot,
     DocumentReport,
     Finding,
-    Flag,
     RefactorPlan,
     RunManifest,
     TestHarnessResult,

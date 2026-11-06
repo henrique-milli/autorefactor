@@ -7,7 +7,7 @@ from pathlib import Path
 
 import pytest
 
-from autorefactor.changesets.models import Changeset, ChangesetStatus, ChangesetTarget
+from autorefactor.changesets.models import Changeset, ChangesetTarget
 from autorefactor.mcp import tools as mcp_tools
 from autorefactor.queue import save_queue
 

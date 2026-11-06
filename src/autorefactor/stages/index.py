@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from rich.console import Console
 
-from autorefactor.artifacts import layout_for, open_store, persist_sqlite_snapshot, save_index_units
+from autorefactor.artifacts import layout_for, open_store, save_index_units
 from autorefactor.config import AutorefactorConfig
 from autorefactor.extract import extract_workspace
 from autorefactor.index.hierarchy import ensure_repo_units, filter_units

@@ -202,7 +202,10 @@ def analyze_cmd(
     llm_model: Optional[str] = typer.Option(None, "--llm-model"),
     embed_model: Optional[str] = typer.Option(None, "--embed-model"),
     threshold: Optional[float] = typer.Option(None, "--threshold"),
-    skip_llm: bool = typer.Option(False, "--skip-llm"),
+    offline: bool = typer.Option(
+        False, "--offline", help="Local sensors only; defer planning to the host agent (no API calls)"
+    ),
+    skip_llm: bool = typer.Option(False, "--skip-llm", help="Use synthetic providers for testing"),
     skip_describe: bool = typer.Option(False, "--skip-describe"),
     sensors: Optional[str] = typer.Option(None, "--sensors", help="auto|full or comma-separated sensor ids"),
     describe_mode: Optional[str] = typer.Option(None, "--describe-mode"),
@@ -224,9 +227,21 @@ def analyze_cmd(
         describe_mode=describe_mode,
         focus=focus,
     )
+    if offline:
+        config = config.model_copy(update={
+            "chat_backend": "agent",
+            "embed_backend": "none",
+            "skip_llm": False,
+            "describe_mode": "raw",
+            "profile": "light",
+        })
     out_resolved = config.resolve_out_dir()
+    def sensor_progress(phase: str, percent: float | None, detail: str | None) -> None:
+        if phase == "sensors" and detail:
+            console.print(detail, markup=False)
+
     try:
-        artifacts = run_analyze(config)
+        artifacts = run_analyze(config, progress=sensor_progress)
     except RuntimeError as exc:
         console.print(f"[red]{exc}[/red]")
         for req in get_setup_requirements(config):

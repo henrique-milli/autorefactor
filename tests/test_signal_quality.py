@@ -18,7 +18,7 @@ from autorefactor.plan.planner import _estimate_loc_delta
 from autorefactor.sensors.base import AnalysisContext
 from autorefactor.sensors.coverage import CoverageSensor
 from autorefactor.sensors.placement import PlacementSensor
-from autorefactor.sensors.similarity import MethodSimilaritySensor, _is_low_signal, emit_similarity_findings
+from autorefactor.sensors.similarity import _is_low_signal, emit_similarity_findings
 from autorefactor.sensors.structure import StructureSensor
 from autorefactor.domain import AnalysisGoal, SuggestedAction
 

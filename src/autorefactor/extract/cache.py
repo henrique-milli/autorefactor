@@ -8,64 +8,18 @@ from typing import TYPE_CHECKING
 
 from autorefactor.domain import CodeUnit
 from autorefactor.extract.registry import extract_repo
+from autorefactor.workspace_sync import list_workspace_files
 
 if TYPE_CHECKING:
     from autorefactor.index.store import IndexStore
 
-_SKIP_DIR = {
-    ".git",
-    ".hg",
-    ".svn",
-    "node_modules",
-    "target",
-    "build",
-    "dist",
-    ".venv",
-    "venv",
-    "__pycache__",
-    ".autorefactor",
-    ".idea",
-    ".gradle",
-}
-
-
 def repo_fingerprint(repo: Path) -> str:
-    """Stable-ish fingerprint from relative paths + size + mtime (fast, pruned walk).
-
-    Prunes skip/dot directories *while* walking: an rglob-then-filter walk still
-    enumerates node_modules (seconds on real workspaces) just to discard it.
-    Hashed file set and ordering are identical to the old filter semantics.
-    """
-    h = hashlib.sha256()
-    root = repo.resolve()
+    """Fingerprint the same working-tree file set used by extraction."""
+    h = hashlib.sha256(b"git-aware-extraction-v1\0")
+    root = repo.expanduser().resolve()
     if not root.is_dir():
         return h.hexdigest()
-    paths: list[Path] = []
-    stack = [root]
-    while stack:
-        current = stack.pop()
-        try:
-            entries = sorted(current.iterdir())
-        except OSError:
-            continue
-        for entry in entries:
-            try:
-                if entry.is_symlink():
-                    # pathlib.rglob does not descend symlinked dirs; a symlink to a
-                    # file still counts (stat follows the target).
-                    if entry.is_file():
-                        paths.append(entry)
-                elif entry.is_dir():
-                    if entry.name in _SKIP_DIR or entry.name.startswith("."):
-                        continue
-                    stack.append(entry)
-                elif entry.is_file():
-                    rel_parts = entry.relative_to(root).parts
-                    if any(p in _SKIP_DIR or p.startswith(".") for p in rel_parts[:-1]):
-                        continue
-                    paths.append(entry)
-            except OSError:
-                continue
+    paths = [root / rel for rel in list_workspace_files(root)]
     for path in sorted(paths):
         try:
             st = path.stat()

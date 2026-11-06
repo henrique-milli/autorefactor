@@ -234,7 +234,6 @@ def test_metrics_shape() -> None:
 def test_metrics_impact_highlights_review_and_cross_repo() -> None:
     from autorefactor.changesets.models import Changeset, ChangesetTarget
     from autorefactor.domain import CodeSpan, CodeUnit, UnitKind, content_hash
-    from autorefactor.report.metrics import write_metrics_and_report
 
     units = [
         CodeUnit(

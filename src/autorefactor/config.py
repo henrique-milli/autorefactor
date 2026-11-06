@@ -23,6 +23,17 @@ IGNORE_DIR_NAMES = frozenset(
         ".tox",
         ".mypy_cache",
         ".pytest_cache",
+        ".ruff_cache",
+        ".next",
+        ".nuxt",
+        ".turbo",
+        ".gradle",
+        ".worktrees",
+        ".autorefactor",
+        ".autorefactor-data",
+        "coverage",
+        "test-results",
+        "playwright-report",
         "vendor",
         "out",
     }
@@ -542,58 +553,28 @@ class AutorefactorConfig(BaseSettings):
         return self.out_dir
 
     def discover_repos(self) -> list[Path]:
-        root = self.workspace.resolve()
-        if not root.exists():
-            raise RuntimeError(f"Workspace does not exist: {root}")
+        """Keep projects whole; discover marked siblings under a workspace folder."""
+        root = self.workspace.expanduser().resolve()
+        if not root.is_dir():
+            raise RuntimeError(f"Workspace is not a directory: {root}")
         excluded = self.excluded_repo_names()
+        markers = (".git", "pyproject.toml", "pom.xml", "go.mod", "package.json", "Cargo.toml")
 
-        def keep(path: Path) -> bool:
-            return path.name not in excluded
+        def is_repo(path: Path) -> bool:
+            return any((path / marker).exists() for marker in markers)
 
-        if (root / ".git").exists() or any(
-            (root / marker).exists()
-            for marker in ("pyproject.toml", "pom.xml", "go.mod", "package.json")
-        ):
-            # JS workspace roots (pnpm/lerna) own their children as packages — never
-            # split them into per-child repos (children like apps/ carry no marker,
-            # so splitting would silently analyze a stray marker-bearing child only).
-            if any((root / ws).is_file() for ws in ("pnpm-workspace.yaml", "lerna.json")):
-                return [root] if keep(root) else []
-            children = [
-                p
-                for p in sorted(root.iterdir())
-                if p.is_dir() and p.name not in IGNORE_DIR_NAMES and not p.name.startswith(".")
-            ]
-            repo_children = [
-                p
-                for p in children
-                if keep(p)
-                and (
-                    (p / ".git").exists()
-                    or any(
-                        (p / marker).exists()
-                        for marker in (
-                            "pyproject.toml",
-                            "pom.xml",
-                            "go.mod",
-                            "package.json",
-                            "Cargo.toml",
-                        )
-                    )
-                )
-            ]
-            if repo_children:
-                return repo_children
-            return [root] if keep(root) else []
-
-        repos = [
-            p
-            for p in sorted(root.iterdir())
-            if p.is_dir()
-            and p.name not in IGNORE_DIR_NAMES
-            and not p.name.startswith(".")
-            and keep(p)
+        children = [
+            path for path in sorted(root.iterdir())
+            if path.is_dir()
+            and path.name not in IGNORE_DIR_NAMES
+            and not path.name.startswith(".")
         ]
-        if not repos:
-            return [root] if keep(root) else []
-        return repos
+        # Git roots identify a multi-repo container; manifests can be subpackages.
+        if any((root / marker).is_file() for marker in ("pnpm-workspace.yaml", "lerna.json")) or (
+            is_repo(root) and not any((p / ".git").exists() for p in children)
+        ):
+            return [root] if root.name not in excluded else []
+        repos = [path for path in children if is_repo(path)]
+        if repos:
+            return [path for path in repos if path.name not in excluded]
+        return [root] if root.name not in excluded else []

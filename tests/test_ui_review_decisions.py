@@ -10,7 +10,7 @@ from autorefactor.changesets.models import Changeset, ChangesetStatus, Changeset
 from autorefactor.changesets.store import changeset_needs_hitl, set_user_decision
 from autorefactor.http import runs_api
 from autorefactor.mcp import tools as mcp_tools
-from autorefactor.queue import load_queue, save_queue
+from autorefactor.queue import save_queue
 
 
 def _hitl_cs(**kwargs) -> Changeset:

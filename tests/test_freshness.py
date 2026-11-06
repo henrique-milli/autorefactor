@@ -355,3 +355,17 @@ def test_apply_safe_false_when_stale_even_with_pending(tmp_path: Path) -> None:
     stale = freshness_payload(workspace=ws, out_dir=out)
     assert stale["fresh"] is False
     assert stale["apply_safe"] is False
+
+
+def test_multi_repo_freshness_includes_repos_without_manifests(tmp_path: Path) -> None:
+    for name in ("first", "second"):
+        repo = tmp_path / name
+        repo.mkdir()
+        (repo / "package.json").write_text("{}", encoding="utf-8")
+    common = tmp_path / "common"
+    common.mkdir()
+    source = common / "shared.py"
+    source.write_text("value = 1\n", encoding="utf-8")
+    before = workspace_content_fingerprint(tmp_path)
+    source.write_text("value = 2\n", encoding="utf-8")
+    assert workspace_content_fingerprint(tmp_path) != before

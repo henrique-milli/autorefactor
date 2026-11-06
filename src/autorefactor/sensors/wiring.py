@@ -13,6 +13,7 @@ from autorefactor.domain import (
     content_hash,
     try_make_finding,
 )
+from autorefactor.extract.base import iter_source_files
 from autorefactor.sensors.anchors import production_type_for_repo, resolve_file_unit
 from autorefactor.sensors.base import AnalysisContext
 
@@ -186,11 +187,11 @@ def _is_build_artifact(rel: str) -> bool:
 
 def _java_sources(repo: Path, *, test: bool) -> list[Path]:
     out: list[Path] = []
-    for path in repo.rglob("*.java"):
+    for path in iter_source_files(repo, (".java",)):
         rel = str(path.relative_to(repo)).replace("\\", "/")
         if _is_build_artifact(rel):
             continue
-        in_test = "/src/test/" in rel
+        in_test = "src/test/" in rel
         if test and not in_test:
             continue
         if not test and in_test:
@@ -213,19 +214,14 @@ def _scan_repo(repo: Path) -> tuple[bool, bool, bool, list[str]]:
             bits.append(f"dependency in {name}")
             break
 
-    for pattern in ("**/application*.yml", "**/application*.yaml", "**/application*.properties"):
-        for path in repo.glob(pattern):
-            if not path.is_file():
-                continue
-            rel = str(path.relative_to(repo)).replace("\\", "/")
-            if _is_build_artifact(rel):
-                continue
-            text = _read_text(path)
-            if _KAFKA_DEP.search(text) or _KAFKA_CONFIG.search(text):
-                has_config = True
-                bits.append(f"config in {rel}")
-                break
-        if has_config:
+    for path in iter_source_files(repo, (".yml", ".yaml", ".properties")):
+        if not path.name.startswith("application"):
+            continue
+        rel = path.relative_to(repo).as_posix()
+        text = _read_text(path)
+        if _KAFKA_DEP.search(text) or _KAFKA_CONFIG.search(text):
+            has_config = True
+            bits.append(f"config in {rel}")
             break
 
     for path in _java_sources(repo, test=False):
@@ -280,7 +276,7 @@ def _symbol_references(repo: Path, symbol: str, defining_rel: str) -> tuple[bool
     main_hit = False
     test_hit = False
     pat = re.compile(rf"\b{re.escape(symbol)}\s*\(")
-    for path in repo.rglob("*.java"):
+    for path in iter_source_files(repo, (".java",)):
         rel = str(path.relative_to(repo)).replace("\\", "/")
         if _is_build_artifact(rel):
             continue

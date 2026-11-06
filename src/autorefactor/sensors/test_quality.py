@@ -95,8 +95,8 @@ def _repo_unit(ctx: AnalysisContext, repo_name: str) -> str | None:
 
 def _scan_repo_tests(repo: Path) -> list[tuple[str, str]]:
     out: list[tuple[str, str]] = []
-    for path in repo.rglob("test_*.py"):
-        if not path.is_file():
+    for path in iter_source_files(repo, (".py",)):
+        if not path.name.startswith("test_"):
             continue
         rel = f"{repo.name}/{path.relative_to(repo).as_posix()}"
         try:
@@ -129,7 +129,9 @@ def _has_spring_test_dep(repo: Path) -> bool:
 
 def _java_test_files(repo: Path) -> list[tuple[str, str]]:
     out: list[tuple[str, str]] = []
-    for path in repo.rglob("*Test.java"):
+    for path in iter_source_files(repo, (".java",)):
+        if not path.name.endswith("Test.java"):
+            continue
         rel = str(path.relative_to(repo)).replace("\\", "/")
         if "src/test/" not in rel or "/target/" in rel or "/build/" in rel:
             continue

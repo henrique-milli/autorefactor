@@ -11,6 +11,7 @@ import time
 from pathlib import Path
 from typing import BinaryIO
 
+from autorefactor.config import IGNORE_DIR_NAMES
 from autorefactor.paths import autorefactor_home
 
 ACTIVE_NAME = "active"
@@ -281,102 +282,29 @@ def _is_git_worktree(path: Path) -> bool:
         return False
 
 
-_SKIP_DIR_NAMES = frozenset(
-    {
-        ".git",
-        ".hg",
-        ".svn",
-        ".idea",
-        ".vscode",
-        "node_modules",
-        "target",
-        "build",
-        "dist",
-        ".venv",
-        "venv",
-        "__pycache__",
-        ".tox",
-        ".mypy_cache",
-        ".pytest_cache",
-        ".autorefactor-data",
-        "out",
-    }
-)
+_SKIP_DIR_NAMES = IGNORE_DIR_NAMES
 
 
 def _walk_files(root: Path) -> list[str]:
-    """Walk files under root, following directory symlinks (for eval symlink mode).
-
-    A workspace that is not a git repo still contains nested repos (e.g. `hmd`
-    is 10 sibling clones under one non-repo root). Each nested repo has its own
-    `.gitignore`, so on entering one we delegate to `git ls-files` and honor
-    that repo's rules instead of raw-walking it. Secret-named files are dropped
-    everywhere, git or not.
-    """
+    """Walk plain folders, delegating nested repositories to git for ignore rules."""
     out: list[str] = []
-    root = root.resolve()
-
-    def take(repo_root: Path, rel_prefix: str) -> None:
-        """Walk one directory tree, pruning skipped dirs and secret names."""
-        for dirpath, dirnames, filenames in os.walk(repo_root, followlinks=True):
-            dirnames[:] = [d for d in dirnames if d not in _SKIP_DIR_NAMES]
-            base = Path(dirpath)
-            for name in filenames:
-                if _is_secret_name(name):
-                    continue
-                path = base / name
-                if not path.is_file():
-                    continue
-                try:
-                    rel = path.relative_to(repo_root)
-                except ValueError:
-                    continue
-                if any(part in _SKIP_DIR_NAMES for part in rel.parts):
-                    continue
-                out.append((rel_prefix + str(rel)).replace("\\", "/"))
-
-    # Root may itself be a git worktree: honor its .gitignore via git ls-files.
-    if _is_git_worktree(root):
-        listed = _git_files(root)
-        if listed is not None:
-            return [p for p in listed if not _is_secret_name(Path(p).name)]
-        # git unavailable: fall through to walking, with the secret floor.
-
+    seen: set[Path] = set()
     for dirpath, dirnames, filenames in os.walk(root, followlinks=True):
-        dirnames[:] = [d for d in dirnames if d not in _SKIP_DIR_NAMES]
         base = Path(dirpath)
-
-        # Nested repos delegate to their own gitignore rather than raw walking.
-        for d in list(dirnames):
-            sub = base / d
-            if not _is_git_worktree(sub):
-                continue
-            dirnames.remove(d)  # do not walk into it twice
-            rel_prefix = str(sub.relative_to(root)).replace("\\", "/") + "/"
-            listed = _git_files(sub)
+        resolved = base.resolve()
+        if resolved in seen:
+            dirnames[:] = []
+            continue
+        seen.add(resolved)
+        dirnames[:] = [d for d in dirnames if d not in _SKIP_DIR_NAMES]
+        if _is_git_worktree(base):
+            listed = _git_files(base)
             if listed is not None:
-                out.extend(
-                    rel_prefix + p
-                    for p in listed
-                    if not _is_secret_name(Path(p).name)
-                )
-            else:
-                take(sub, rel_prefix)
-
-        for name in filenames:
-            if _is_secret_name(name):
+                prefix = base.relative_to(root)
+                out.extend((prefix / p).as_posix() for p in listed)
+                dirnames[:] = []
                 continue
-            path = base / name
-            if not path.is_file():
-                continue
-            try:
-                rel = path.relative_to(root)
-            except ValueError:
-                continue
-            if any(part in _SKIP_DIR_NAMES for part in rel.parts):
-                continue
-            out.append(str(rel).replace("\\", "/"))
-
+        out.extend((base / name).relative_to(root).as_posix() for name in filenames)
     return out
 
 
@@ -387,21 +315,20 @@ _COVERAGE_REPORT_NAMES = frozenset({"jacoco.xml", "jacocotestreport.xml"})
 def _coverage_report_relpaths(root: Path) -> list[str]:
     """Jacoco XML under target/build even when those dirs are otherwise skipped."""
     out: list[str] = []
-    for pattern in ("**/jacoco.xml", "**/jacocoTestReport.xml"):
-        for path in root.glob(pattern):
-            if not path.is_file():
-                continue
-            try:
-                rel = str(path.relative_to(root)).replace("\\", "/")
-            except ValueError:
-                continue
-            if path.name.lower() in _COVERAGE_REPORT_NAMES:
-                out.append(rel)
+    skipped = _SKIP_DIR_NAMES - {"target", "build"}
+    for dirpath, dirnames, filenames in os.walk(root):
+        dirnames[:] = [
+            d for d in dirnames
+            if d not in skipped
+        ]
+        for name in filenames:
+            if name.lower() in _COVERAGE_REPORT_NAMES:
+                out.append((Path(dirpath) / name).relative_to(root).as_posix())
     return out
 
 
 def list_workspace_files(root: Path) -> list[str]:
-    root = root.resolve()
+    root = root.expanduser().resolve()
     force_walk = (root / FORCE_WALK_MARKER).is_file()
     files = None if force_walk else _git_files(root)
     if files is None:
@@ -415,7 +342,12 @@ def list_workspace_files(root: Path) -> list[str]:
             if f
             and f != META_NAME
             and f != FORCE_WALK_MARKER
-            and not f.startswith(".git/")
+            and not _is_secret_name(Path(f).name)
+            and (
+                Path(f).name.lower() in _COVERAGE_REPORT_NAMES
+                or not any(part in _SKIP_DIR_NAMES for part in Path(f).parts)
+            )
+            and (root / f).is_file()
         }
     )
 
