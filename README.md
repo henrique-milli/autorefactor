@@ -23,12 +23,26 @@ uv run autorefactor index --workspace ~/Git/hmd
 
 Repository folders stay whole, including their monorepo packages. A parent folder such as `~/Git/hmd` discovers marked sibling projects. Git ignore rules apply to extraction and sync; generated directories and credential filenames are excluded. Uncommitted source files are included.
 
+## Run the analysis server
+
+The server image bundles Ruff, Semgrep, Node.js and ESLint. It defaults to host-agent planning
+with embeddings disabled, so you can start without provider keys. Semgrep fetches its default
+rules online. ESLint uses project configuration. Java analysis can import PMD and SpotBugs reports.
+
+```bash
+docker build -t autorefactor .
+docker run --rm -p 127.0.0.1:8765:8765 -v autorefactor-data:/root/.autorefactor autorefactor
+```
+
+Use one engine per active workspace. The stdio client needs the Python project installed
+(`uv sync`), while analyzer runtimes stay in the container.
+
 ## Use the report UI and MCP
 
 The UI requires Node.js 20+.
 
 ```bash
-# Terminal 1: engine and API
+# Terminal 1: engine and API (skip when running the container)
 AUTOREFACTOR_MCP_TRANSPORT=streamable-http uv run autorefactor-mcp
 
 # Terminal 2: report UI
@@ -56,9 +70,15 @@ Configure your editor's stdio MCP using the absolute path to this clone's virtua
 }
 ```
 
-The local process syncs the editor workspace, including uncommitted files, to the engine. Pass an explicit workspace path when targeting a different folder. Omit `AUTOREFACTOR_REMOTE_URL` to run in-process.
+Ask the agent to “use autorefactor to find and apply obvious refactors, then run tests.”
+The agent calls `analyze` directly. The stdio client uploads the working tree automatically,
+including uncommitted changes. Pass `path` once for a different folder. Polling a job never
+uploads files. Later queue calls reuse the selected project and send edits for verification.
+Omit `AUTOREFACTOR_REMOTE_URL` to run in-process.
 
-Ask the agent to analyze the workspace, review the report, enrich the proposed changes, and work through the approved queue. The UI also supports Approve/Skip decisions. Starting the UI alone does not start analysis.
+The agent works through ready changes, including focused tests, without phase approvals.
+It leaves uncertain changes and unmet dependencies pending. Review them optionally in the
+queue UI after the agent reports results. An analysis-only request leaves source unchanged.
 
 ## Providers
 
@@ -66,7 +86,7 @@ For semantic analysis, configure an OpenAI-compatible provider in Settings or us
 
 For local embeddings, run Ollama and select **Local agent** in Settings. This uses the host agent for planning and Ollama for embeddings. Set `AUTOREFACTOR_OLLAMA_BASE_URL=http://127.0.0.1:11434/v1` when Ollama runs on the host.
 
-The main settings are `chat_backend` (`agent`, `http`, `none`), `embed_backend` (`local`, `http`, `none`), and `describe_mode` (`raw`, `describe`). Defaults use cloud HTTP providers and require a key. `--skip-llm` uses synthetic providers for testing; use `--offline` for a real scan without provider calls.
+The main settings are `chat_backend` (`agent`, `http`, `none`), `embed_backend` (`local`, `http`, `none`), and `describe_mode` (`raw`, `describe`). Outside the image, defaults use cloud HTTP providers and require a key. `--skip-llm` uses synthetic providers for testing; use `--offline` for a real scan without provider calls.
 
 Configuration is stored in `~/.autorefactor/config.toml`, with workspace overrides in `.autorefactor.toml`. See [.env.example](.env.example) for environment options and [runtime backends](docs/runtime-backends.md) for details. Keep the engine and UI on localhost: neither has authentication.
 

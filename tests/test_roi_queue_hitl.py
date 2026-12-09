@@ -634,6 +634,8 @@ def test_batch_ensure_tests_prep_merges_multiple_items() -> None:
     ensure = [c for c in out if c.action == "ensure_tests"]
     assert len(ensure) == 1
     assert ensure[0].metrics_delta.get("batched_ensure_tests_prep") is True
+    assert "characterization tests" in ensure[0].brief
+    assert "ask once" not in ensure[0].brief
     assert len(ensure[0].targets) == 2
     remapped = next(c for c in out if c.id == "split-1")
     assert remapped.depends_on == [ensure[0].id]

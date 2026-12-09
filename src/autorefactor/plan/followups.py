@@ -499,7 +499,6 @@ def _ensure_tests_brief(
         "**Do not expand Jacoco padding / symbol-exists-only tests.**"
         f"{index_note}{matrix_note}\n\n"
         f"### Resolved targets\n{target_lines or '(no production units resolved)'}\n\n"
-        "Ask the user before applying (HITL)."
     )
 
 
@@ -736,7 +735,6 @@ def _make_followup(
         f"Follow-up of `{parent.id}` ({parent.action}).\n\n"
         f"{rationale}\n\n### Targets\n"
         + "\n".join(f"- `{t.repo}/{t.path}` :: `{t.symbol}`" for t in targets)
-        + "\n\nAsk the user before applying (HITL)."
     )
     return Changeset(
         id=content_hash(f"cs:follow:{action}:{parent.id}:{','.join(u.id for u in units)}")[:16],
@@ -990,8 +988,8 @@ def _batch_document_followup(group: list[Changeset]) -> Changeset:
     n_parents = len(set(parent_ids)) or len(group)
     title = f"Document gaps (batched prep for {n_parents} structural items)"
     rationale = (
-        f"Batched {len(group)} overlapping document prep follow-up(s) into one opt-in item "
-        f"covering {len(targets)} unit(s). Prefer before structural refactors when the user opts in."
+        f"Batched {len(group)} overlapping document prep follow-up(s) into one item "
+        f"covering {len(targets)} unit(s)."
     )
     metrics = {
         "estimated_loc_removed": 0,
@@ -1012,7 +1010,6 @@ def _batch_document_followup(group: list[Changeset]) -> Changeset:
         f"Batched follow-up of {n_parents} structural parent(s).\n\n"
         f"{rationale}\n\n### Targets\n"
         + "\n".join(f"- `{t.repo}/{t.path}` :: `{t.symbol}`" for t in targets)
-        + "\n\nAsk the user before applying (HITL)."
     )
     unit_key = ",".join(sorted(t.unit_id or t.symbol or "" for t in targets))
     return Changeset(
@@ -1030,7 +1027,7 @@ def _batch_document_followup(group: list[Changeset]) -> Changeset:
 
 
 def _batch_ensure_tests_prep(changesets: list[Changeset]) -> list[Changeset]:
-    """Merge all ensure_tests into one prep item — user decides yes/no once at prep phase."""
+    """Merge overlapping coverage work and remap structural dependencies."""
     ensure_all = [
         c for c in changesets if (c.action or "").strip().lower() == "ensure_tests"
     ]
@@ -1050,10 +1047,7 @@ def _batch_ensure_tests_prep(changesets: list[Changeset]) -> list[Changeset]:
     targets = list(seen_units.values())
     n_sources = len(ensure_all)
     title = f"Raise test coverage before structural refactors ({len(targets)} unit(s))"
-    rationale = (
-        f"Batched {n_sources} ensure_tests prep item(s) into one coverage-first gate. "
-        "User opts in or out once at prep phase — not per class."
-    )
+    rationale = f"Cover shared behavior once across {n_sources} related test tasks."
     conf = max(float(c.confidence) for c in ensure_all)
     metrics = {
         "estimated_loc_removed": 0,
@@ -1068,8 +1062,7 @@ def _batch_ensure_tests_prep(changesets: list[Changeset]) -> list[Changeset]:
     brief = (
         f"## {title}\n\n"
         f"Action: `ensure_tests`\nConfidence: {conf:.2f}\n"
-        f"**Prep-only decision** — ask once before queue walk whether to push coverage to the "
-        f"limit on all flagged production code. Do not ask per target.\n\n"
+        "Add focused characterization tests for behavior affected by the proposed changes.\n\n"
         f"{rationale}\n\n### Targets\n"
         + "\n".join(
             f"- `{t.repo}/{t.path}` :: `{t.symbol}`" for t in targets[:40]
@@ -1359,7 +1352,6 @@ def attach_quality_followups(
                     title=f"Document gaps for: {cs.title}",
                     rationale=(
                         f"{len(doc_units)} target unit(s) missing replaceable in-source docs. "
-                        "Prep item — prefer before structural refactors when the user opts in."
                     ),
                     units=doc_units,
                     confidence=followup_confidence,

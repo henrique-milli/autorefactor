@@ -248,7 +248,7 @@ def test_hitl_document_prep_no_write_docs_optional(
     assert nxt["optional_choices"] == []
     proceed = next(d for d in nxt["decisions"] if d["id"] == "proceed")
     assert "write in-source docs" in proceed["label"].lower()
-    assert "prep/document" in nxt["next_step"]
+    assert "optional final review" in nxt["next_step"]
 
 
 def test_confirm_document_describe_auto_writes_docs(
@@ -357,25 +357,24 @@ def test_mcp_instructions_contain_workflow() -> None:
     assert "SETUP REQUIRED" in text
     assert "Missing API key" in text
     assert "auto_proceed" in text
-    assert "PHASE RULE" in text or "phase CTA" in text.lower()
+    assert "optional final review" in text
     assert "localhost:3000" in text
     assert "needs_confirmation" in text
     assert len(text) <= 4000
 
 
-def test_agent_chat_guidance_asks_before_enrich() -> None:
+def test_agent_chat_guidance_continues_through_enrich() -> None:
     from autorefactor.mcp.guidance import build_agent_guidance
 
     g = build_agent_guidance(
         _cfg(chat_backend="agent", embed_backend="local").apply_backend_defaults()
     )
     joined = " ".join(g["workflow"])
-    assert "ASK" in joined
+    assert "ASK" not in joined
     assert "enrich" in joined.lower()
-    assert "Prep" in joined or "prep" in joined.lower()
     assert "ensure_tests" in joined
     assert "auto_proceed=true" in joined
-    assert any("phase cta" in f.lower() for f in g["forbidden"])
+    assert "autonomously" in joined
 
 
 def test_describe_mode_guidance_mentions_generated_docs() -> None:

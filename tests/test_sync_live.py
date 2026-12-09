@@ -51,21 +51,3 @@ def test_live_sync_uploads_marker_file(tmp_path: Path, monkeypatch) -> None:
     assert int(remote.get("file_count") or 0) >= 2
 
     reset_proxy_state()
-
-
-def test_live_product_repo_uses_mounted_without_upload(monkeypatch) -> None:
-    """Autorefactor product checkout skips tar upload and targets mounted workspace."""
-    from autorefactor.mcp.remote import proxy_tool, reset_proxy_state
-
-    repo = Path(__file__).resolve().parents[1]
-    if not (repo / "src" / "autorefactor").is_dir():
-        pytest.skip("not in autorefactor product repo")
-
-    reset_proxy_state()
-    result = proxy_tool("sync_workspace", {"path": str(repo)})
-    assert result.get("ok") is True, result
-    assert result.get("skipped") is True
-    assert result.get("reason") == "product_repo_mounted"
-    assert result.get("remote_workspace") == "mounted"
-
-    reset_proxy_state()

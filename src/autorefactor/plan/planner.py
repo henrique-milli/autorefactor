@@ -662,7 +662,6 @@ def decisions_to_changesets(
                 f"{_WIRING_DECISION_NOTE}\n\n"
                 f"{decision.rationale}\n\n### Targets\n"
                 + "\n".join(f"- `{t.repo}/{t.path}` :: `{t.symbol}`" for t in targets)
-                + "\n\nAsk the user before applying (HITL)."
             )
             if method_hint:
                 metrics["method"] = method_hint

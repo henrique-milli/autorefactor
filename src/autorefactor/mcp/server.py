@@ -25,10 +25,7 @@ def _tool_list() -> list[dict[str, Any]]:
         {
             "name": "sync_workspace",
             "description": (
-                "Upload a local project to the remote engine (tar.gz over HTTP). "
-                "Pass path='/absolute/path/to/project'. No git required. "
-                "CLI equivalent: autorefactor sync -w PATH. Required before analyze "
-                "when cwd is not the project root."
+                "Optional manual upload for diagnostics. analyze uploads automatically."
             ),
             "inputSchema": {
                 "type": "object",
@@ -147,7 +144,7 @@ def _tool_list() -> list[dict[str, Any]]:
             "name": "analyze",
             "description": (
                 "Analyze a local project on the remote engine. Pass path='/absolute/path/to/project' "
-                "(syncs via tar upload unless product bind-mount). describe_mode=raw|describe. "
+                "(uploads automatically). describe_mode=raw|describe. "
                 "For long runs set background=true and poll get_progress."
             ),
             "inputSchema": {
@@ -480,7 +477,7 @@ def _register_tools(mcp: Any) -> None:
 
     @mcp.tool()
     def sync_workspace(path: str | None = None) -> dict:
-        """Upload local project tree to remote engine. Pass path='/abs/path/to/project'."""
+        """Optional manual upload for diagnostics. analyze uploads automatically."""
         return T.tool_sync_workspace(path)
 
     @mcp.tool()
@@ -595,6 +592,7 @@ def _register_tools(mcp: Any) -> None:
         workspace: str | None = None,
         min_confidence: float | None = None,
     ) -> dict:
+        """Fetch ready automatic work first. Leave review items pending unless review was requested."""
         return T.tool_get_next_changeset(out, workspace, min_confidence)
 
     @mcp.tool()

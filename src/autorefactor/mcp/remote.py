@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import os
+import threading
 import time
 import urllib.error
 import urllib.request
@@ -15,12 +16,11 @@ _HEADERS = {
     "Accept": "application/json, text/event-stream",
 }
 
+_proxy_lock = threading.Lock()
 _session_id: str | None = None
 _req_id = 0
 _last_sync_fingerprint: str | None = None
-_last_sync_at: float = 0.0
 _last_sync_root: Path | None = None
-_pulled_job_ids: set[str] = set()
 
 
 class SyncRootError(RuntimeError):
@@ -91,52 +91,9 @@ def _discover_eval_subject(start: Path) -> Path | None:
     return None
 
 
-def _is_product_checkout(path: Path) -> bool:
-    """True when ``path`` is the autorefactor product repo, not an eval subject copy."""
-    root = path.resolve()
-    if _is_eval_subject_dir(root):
-        return False
-    parts = root.parts
-    if "eval" in parts and "subjects" in parts:
-        return False
-    return (root / "src" / "autorefactor").is_dir() and (root / "pyproject.toml").is_file()
-
-
-def _remote_workspace_for_local(local_root: Path, workspace: str | None = None) -> str:
-    """Map host workspace intent to a path the remote engine can resolve.
-
-    The autorefactor product repo is bind-mounted at ``/workspace`` in Docker.
-    Do not analyze stale ``active`` sync copies (demo eval subjects) for it.
-    Other projects are tar-synced into ``active`` on the remote.
-    Host-only absolute paths are never forwarded — remote cannot see them.
-    """
-    raw = (workspace or "").strip()
-    if _is_product_checkout(local_root):
-        return "mounted"
-    if raw in {"active", "synced", "remote"}:
-        return raw
-    if raw in {"", "default", ".", "mounted"}:
-        return "active"
-    if raw and Path(raw).expanduser().is_absolute():
-        return "active"
-    return "active"
-
-
-def _sync_skipped_meta(local_root: Path, *, reason: str) -> dict[str, Any]:
-    return {
-        "ok": True,
-        "skipped": True,
-        "reason": reason,
-        "root": str(local_root),
-        "label": local_root.name,
-        "source": str(local_root),
-        "pack": {"file_count": 0},
-    }
-
-
 def _has_project_markers(path: Path) -> bool:
     root = path.resolve()
-    if _is_product_checkout(root) or _is_eval_subject_dir(root):
+    if _is_eval_subject_dir(root):
         return True
     if any((root / name).exists() for name in _PROJECT_MARKERS):
         return True
@@ -153,8 +110,6 @@ def _resolve_workspace_candidate(path: Path) -> Path:
     root = path.resolve()
     if not root.is_dir():
         raise SyncRootError(f"path is not a directory: {root}")
-    if _is_product_checkout(root):
-        return root
     discovered = _discover_eval_subject(root)
     if discovered is not None:
         return discovered
@@ -180,7 +135,9 @@ def resolve_sync_root(path: str | None = None) -> Path:
     if env:
         candidate = Path(env).expanduser().resolve()
         if not candidate.is_dir():
-            raise SyncRootError(f"AUTOREFACTOR_MCP_WORKSPACE is not a directory: {candidate}")
+            raise SyncRootError(
+                f"AUTOREFACTOR_MCP_WORKSPACE is not a directory: {candidate}"
+            )
         return _resolve_workspace_candidate(candidate)
 
     cwd = Path.cwd().resolve()
@@ -209,41 +166,19 @@ def _extract_sync_path(args: dict[str, Any]) -> str | None:
     ws = str(args.get("workspace") or "").strip()
     if ws:
         candidate = Path(ws).expanduser()
-        if candidate.is_absolute() and candidate.is_dir():
+        if candidate.is_absolute():
             return ws
     return None
 
 
 def _resolve_proxy_local_root(args: dict[str, Any]) -> Path:
     """Resolve local upload root for a proxied tool call."""
-    global _last_sync_root
     explicit = _extract_sync_path(args)
-    if explicit:
-        root = resolve_sync_root(explicit)
-        _last_sync_root = root
-        return root
-    if _last_sync_root is not None:
-        return _last_sync_root
-    root = resolve_sync_root(None)
-    _last_sync_root = root
-    return root
-
-
-def _local_pack_identity(root: Path, sync_meta: dict[str, Any]) -> dict[str, Any]:
-    pack = sync_meta.get("pack") if isinstance(sync_meta.get("pack"), dict) else {}
-    file_count = int(sync_meta.get("file_count") or pack.get("file_count") or 0)
-    if file_count <= 0:
-        try:
-            from autorefactor.workspace_sync import list_workspace_files
-
-            file_count = len(list_workspace_files(root))
-        except Exception:  # noqa: BLE001
-            file_count = 0
-    return {
-        "label": str(sync_meta.get("label") or root.name),
-        "source": str(sync_meta.get("source") or root),
-        "file_count": file_count,
-    }
+    return (
+        resolve_sync_root(explicit)
+        if explicit
+        else (_last_sync_root or resolve_sync_root())
+    )
 
 
 def _remote_workspace_identity() -> dict[str, Any] | None:
@@ -253,7 +188,9 @@ def _remote_workspace_identity() -> dict[str, Any] | None:
         status = call_remote_tool("workspace_status", {}, timeout=10.0)
     except Exception:  # noqa: BLE001
         return None
-    if not isinstance(status, dict):
+    if not isinstance(status, dict) or not (
+        status.get("source") or status.get("sync_source")
+    ):
         return None
     return {
         "label": str(status.get("label") or status.get("sync_label") or ""),
@@ -272,22 +209,8 @@ def _workspace_mismatch(local: dict[str, Any], remote: dict[str, Any]) -> bool:
     return False
 
 
-def _file_count_drift(
-    local: dict[str, Any],
-    remote: dict[str, Any],
-    *,
-    tolerance: float = 0.05,
-) -> bool:
-    lv_fc = int(local.get("file_count") or 0)
-    rv_fc = int(remote.get("file_count") or 0)
-    if lv_fc <= 0 or rv_fc <= 0 or lv_fc == rv_fc:
-        return False
-    base = max(lv_fc, rv_fc)
-    return abs(lv_fc - rv_fc) / base > tolerance
-
-
 def _fingerprint(root: Path) -> str:
-    """Fast path+size+mtime fingerprint for the 30s sync skip (not freshness)."""
+    """Fast path+size+mtime fingerprint for avoiding redundant uploads (not freshness)."""
     from autorefactor.extract.cache import repo_fingerprint
 
     try:
@@ -299,36 +222,21 @@ def _fingerprint(root: Path) -> str:
             return str(root)
 
 
-def ensure_remote_workspace(*, path: str | None = None, force: bool = False) -> dict[str, Any]:
+def ensure_remote_workspace(
+    *, path: str | None = None, force: bool = False
+) -> dict[str, Any]:
     """Pack local workspace and POST to remote /v1/workspace/sync."""
-    global _last_sync_fingerprint, _last_sync_at, _last_sync_root
+    global _last_sync_fingerprint, _last_sync_root
     base = remote_base_url()
     if not base:
         raise RuntimeError("AUTOREFACTOR_REMOTE_URL is not set")
     from autorefactor.mcp.engine_recovery import ensure_remote_engine
 
-    if not ensure_remote_engine():
-        raise RuntimeError("remote engine unreachable (health check failed after auto-restart)")
     started = time.time()
     root = resolve_sync_root(path)
-    _last_sync_root = root
-    remote_ws = _remote_workspace_for_local(root)
-    if _is_product_checkout(root):
-        meta = _sync_skipped_meta(root, reason="product_repo_mounted")
-        meta["local_root"] = str(root)
-        meta["remote_workspace"] = remote_ws
-        meta["duration_ms"] = int((time.time() - started) * 1000)
-        return meta
+    remote_ws = "active"
     fp = _fingerprint(root)
-    now = time.time()
-    if (
-        not force
-        and _last_sync_fingerprint == fp
-        and (now - _last_sync_at) < 30
-    ):
-        # Unchanged tree — keep the skip window fresh so bursty queue ops
-        # (confirm/mark loops) don't re-upload on a stale 30s boundary.
-        _last_sync_at = now
+    if not force and _last_sync_root == root and _last_sync_fingerprint == fp:
         return {
             "ok": True,
             "skipped": True,
@@ -336,23 +244,18 @@ def ensure_remote_workspace(*, path: str | None = None, force: bool = False) -> 
             "root": str(root),
             "local_root": str(root),
             "remote_workspace": remote_ws,
-            "reason": "unchanged_recent",
+            "reason": "unchanged",
             "duration_ms": int((time.time() - started) * 1000),
         }
     sync_url = f"{_api_base(base)}/v1/workspace/sync"
-    from autorefactor.paths import load_sync_meta
-
-    existing = load_sync_meta(root) or {}
-    label = str(existing.get("label") or "").strip()
-    if not label or label.lower() in {"active", "workspace", "default", "mounted"}:
-        label = root.name
+    label = root.name
 
     def _upload() -> dict[str, Any]:
         return sync_workspace_http(
             root,
             url=sync_url,
             label=label,
-            source=str(existing.get("source") or root),
+            source=str(root),
         )
 
     try:
@@ -363,8 +266,8 @@ def ensure_remote_workspace(*, path: str | None = None, force: bool = False) -> 
         if not ensure_remote_engine():
             raise
         result = _upload()
+    _last_sync_root = root
     _last_sync_fingerprint = fp
-    _last_sync_at = now
     result["local_root"] = str(root)
     result["remote_workspace"] = remote_ws
     result["duration_ms"] = int((time.time() - started) * 1000)
@@ -373,12 +276,18 @@ def ensure_remote_workspace(*, path: str | None = None, force: bool = False) -> 
     return result
 
 
-def pull_remote_workspace(*, paths: list[str] | None = None, path: str | None = None) -> dict[str, Any]:
+def pull_remote_workspace(
+    *, paths: list[str] | None = None, path: str | None = None
+) -> dict[str, Any]:
     """Download remote active workspace into the local project root."""
     base = remote_base_url()
     if not base:
         raise RuntimeError("AUTOREFACTOR_REMOTE_URL is not set")
-    root = resolve_sync_root(path) if path else (_last_sync_root or resolve_sync_root(None))
+    root = (
+        resolve_sync_root(path)
+        if path
+        else (_last_sync_root or resolve_sync_root(None))
+    )
     export_url = f"{_api_base(base)}/v1/workspace/export"
     return pull_workspace_http(root, url=export_url, paths=paths)
 
@@ -441,43 +350,12 @@ def _maybe_pull_write_result(args: dict[str, Any], result: Any) -> Any:
             out = dict(result)
             out["pull_error"] = str(exc)[:500]
             return out
-        return {"ok": False, "error": "pull_failed", "detail": str(exc)[:500], "result": result}
-
-
-def _maybe_pull_completed_job(result: Any) -> Any:
-    """Pull once when a background job wrote source files."""
-    if not isinstance(result, dict):
-        return result
-    if result.get("status") != "done":
-        return result
-    job_id = str(result.get("job_id") or "")
-    if job_id and job_id in _pulled_job_ids:
-        return result
-    nested = result.get("result") if isinstance(result.get("result"), dict) else {}
-    docs = 0
-    touched: list | None = None
-    if isinstance(nested, dict):
-        docs = int(nested.get("docs_written") or 0)
-        t = nested.get("touched_paths")
-        if isinstance(t, list) and t:
-            touched = t
-    docs = docs or int(result.get("docs_written") or 0)
-    if not touched:
-        t = result.get("touched_paths")
-        if isinstance(t, list) and t:
-            touched = t
-    if docs <= 0 and not touched:
-        return result
-    try:
-        paths = [str(p) for p in touched] if touched else None
-        pull = pull_remote_workspace(paths=paths)
-        if job_id:
-            _pulled_job_ids.add(job_id)
-        return _merge_pull(result, pull)
-    except Exception as exc:  # noqa: BLE001
-        out = dict(result)
-        out["pull_error"] = str(exc)[:500]
-        return out
+        return {
+            "ok": False,
+            "error": "pull_failed",
+            "detail": str(exc)[:500],
+            "result": result,
+        }
 
 
 def _next_id() -> int:
@@ -594,12 +472,18 @@ def _unwrap_tool_result(msg: Any) -> Any:
     return result
 
 
-def call_remote_tool(name: str, arguments: dict[str, Any] | None = None, *, timeout: float = 600.0) -> Any:
+def call_remote_tool(
+    name: str, arguments: dict[str, Any] | None = None, *, timeout: float = 600.0
+) -> Any:
     try:
         return _call_remote_tool_once(name, arguments, timeout=timeout)
     except (RuntimeError, TimeoutError, urllib.error.URLError) as exc:
         detail = str(exc).lower()
-        if "timed out" not in detail and "remote end closed" not in detail and "http" not in detail:
+        if (
+            "timed out" not in detail
+            and "remote end closed" not in detail
+            and "http" not in detail
+        ):
             raise
         from autorefactor.mcp.engine_recovery import ensure_remote_engine
 
@@ -627,44 +511,6 @@ def _call_remote_tool_once(
     return _unwrap_tool_result(msg)
 
 
-_PROXY_TOOLS = frozenset(
-    {
-        "analyze",
-        "get_analyze_job",
-        "list_jobs",
-        "get_progress",
-        "get_status",
-        "get_report",
-        "list_changesets",
-        "sample_queue",
-        "get_next_changeset",
-        "get_changeset",
-        "mark_changeset",
-        "confirm_changeset",
-        "describe_unit",
-        "get_setup_requirements",
-        "get_agent_playbook",
-        "list_enrich_tasks",
-        "get_next_enrich_task",
-        "submit_enrich_result",
-        "workspace_status",
-        "prepare_workspace",
-        "save_config",
-        "sync_workspace",
-    }
-)
-
-
-_BOOTSTRAP_SKIP_SYNC = frozenset(
-    {
-        "workspace_status",
-        "get_status",
-        "get_agent_playbook",
-        "get_setup_requirements",
-    }
-)
-
-
 def _timeout_for(name: str, arguments: dict[str, Any]) -> float:
     if name == "analyze" and arguments.get("background"):
         return 120.0
@@ -672,245 +518,85 @@ def _timeout_for(name: str, arguments: dict[str, Any]) -> float:
         return 1800.0
     if name in {"get_analyze_job", "get_progress", "list_jobs", "get_status"}:
         return 60.0
-    if name == "get_agent_playbook":
-        return 15.0
-    if name == "get_setup_requirements":
+    if name in {"get_agent_playbook", "get_setup_requirements"}:
         return 15.0
     if name == "prepare_workspace":
         return 300.0
-    if name == "sync_workspace":
-        return 600.0
     return 600.0
 
 
-def _local_agent_playbook() -> dict[str, Any]:
-    from autorefactor.config_store import load_merged_config
-    from autorefactor.mcp.guidance import build_agent_guidance
-
-    config = load_merged_config()
-    guidance = build_agent_guidance(config)
-    return {
-        "ok": True,
-        "always_call_first": False,
-        "instructions_note": (
-            "Core workflow is in MCP InitializeResult.instructions; "
-            "this tool returns live chat/embed axes and setup detail."
-        ),
-        "chat_backend": guidance["chat_backend"],
-        "embed_backend": guidance["embed_backend"],
-        "parallel_llm": guidance["parallel_llm"],
-        "describe_mode": guidance["describe_mode"],
-        "embed_batch_size": guidance.get("embed_batch_size"),
-        "embed_concurrency": guidance.get("embed_concurrency"),
-        "effective_embed_parallel": guidance.get("effective_embed_parallel"),
-        "profile": guidance["profile"],
-        "workflow": guidance["workflow"],
-        "forbidden": guidance["forbidden"],
-        "freshness": guidance["freshness"],
-        "tools": guidance["tools"],
-        "needs_setup": guidance["needs_setup"],
-        "setup_hint": guidance.get("setup_hint"),
-        "setup": guidance["setup"],
-        "next_step": (
-            "Call get_status; analyze if stale or refresh requested; else follow queue workflow."
-        ),
-        "local": True,
-    }
+def proxy_tool(name: str, arguments: dict[str, Any] | None = None) -> Any:
+    """Serialize access to the selected workspace, including write-back."""
+    with _proxy_lock:
+        return _proxy_tool(name, dict(arguments or {}))
 
 
-def _local_setup_requirements() -> dict[str, Any]:
-    from autorefactor.config_store import get_setup_requirements, load_merged_config
+def _proxy_tool(name: str, args: dict[str, Any]) -> Any:
+    timeout = _timeout_for(name, args)
+    if name in {
+        "get_analyze_job",
+        "list_jobs",
+        "workspace_status",
+        "prepare_workspace",
+        "save_config",
+    }:
+        return call_remote_tool(name, args, timeout=timeout)
+    if name in {
+        "get_status",
+        "get_progress",
+        "get_agent_playbook",
+        "get_setup_requirements",
+    }:
+        args["workspace"] = "active"
+        return call_remote_tool(name, args, timeout=timeout)
 
-    config = load_merged_config()
-    reqs = get_setup_requirements(config)
-    return {"needs_setup": bool(reqs), "requirements": reqs, "local": True}
+    try:
+        root = _resolve_proxy_local_root(args)
+        meta = ensure_remote_workspace(
+            path=str(root), force=name in {"analyze", "sync_workspace"}
+        )
+    except SyncRootError as exc:
+        return {
+            "ok": False,
+            "error": "sync_path_required",
+            "detail": str(exc),
+            "next_step": "Call analyze(path='/absolute/path/to/project').",
+        }
+    except Exception as exc:  # noqa: BLE001
+        return {"ok": False, "error": "sync_failed", "detail": str(exc)[:500]}
 
-
-def proxy_tool_inprocess(name: str, arguments: dict[str, Any] | None = None) -> Any:
-    """Sync dirty tree when needed, then forward the tool to the remote MCP."""
-    args = dict(arguments or {})
     if name == "sync_workspace":
-        try:
-            sync_path = _extract_sync_path(args)
-            result = ensure_remote_workspace(path=sync_path, force=True)
-            result.setdefault("ok", True)
-            result["synced"] = not result.get("skipped")
-            result["next_step"] = (
-                "Call analyze(path=<same>, background=true) or analyze without path "
-                "if this was the last sync."
-            )
-            return result
-        except SyncRootError as exc:
+        return {
+            **meta,
+            "synced": not meta.get("skipped"),
+            "next_step": "Call analyze().",
+        }
+    if meta.get("skipped"):
+        local = {"label": root.name, "source": str(root)}
+        remote = _remote_workspace_identity()
+        if remote is None or _workspace_mismatch(local, remote):
             return {
                 "ok": False,
-                "error": "sync_path_required",
-                "detail": str(exc),
-                "next_step": (
-                    "Pass path='/absolute/path/to/project' or set AUTOREFACTOR_MCP_WORKSPACE."
-                ),
+                "error": "workspace_mismatch",
+                "local": local,
+                "remote": remote,
+                "next_step": "Run analyze again for this project.",
             }
-        except Exception as exc:  # noqa: BLE001
-            return {"ok": False, "error": "sync_failed", "detail": str(exc)[:500]}
-    if name == "prepare_workspace":
-        # Git prepare runs on the remote server itself
-        return call_remote_tool(name, args, timeout=_timeout_for(name, args))
-    if name == "get_agent_playbook":
-        return _local_agent_playbook()
-    if name == "get_setup_requirements":
-        # Important: resolve setup requirements on the remote server, not locally.
-        # The stdio proxy runs on the host; keys/config may only exist inside the
-        # container where the engine actually runs.
-        return call_remote_tool(name, args, timeout=_timeout_for(name, args))
-    if name in _BOOTSTRAP_SKIP_SYNC and name != "workspace_status":
-        if name == "get_status":
-            try:
-                local_root = _resolve_proxy_local_root(args)
-            except SyncRootError as exc:
-                return {
-                    "ok": False,
-                    "error": "sync_path_required",
-                    "detail": str(exc),
-                    "next_step": (
-                        "Call sync_workspace(path='/absolute/path/to/project') first, "
-                        "or pass path= on get_status."
-                    ),
-                }
-            args["workspace"] = _remote_workspace_for_local(
-                local_root, str(args.get("workspace") or "")
-            )
-        return call_remote_tool(name, args, timeout=_timeout_for(name, args))
-    if name in _PROXY_TOOLS and name != "workspace_status":
-        try:
-            local_root = _resolve_proxy_local_root(args)
-        except SyncRootError as exc:
-            return {
-                "ok": False,
-                "error": "sync_path_required",
-                "detail": str(exc),
-                "next_step": (
-                    "Call sync_workspace(path='/absolute/path/to/project') before analyze "
-                    "or pass path= on this tool."
-                ),
-            }
-        sync_path = _extract_sync_path(args)
-        try:
-            sync_meta = ensure_remote_workspace(path=sync_path, force=name == "analyze")
-        except Exception as exc:  # noqa: BLE001
-            return {"ok": False, "error": "sync_failed", "detail": str(exc)[:500]}
-        if not _is_product_checkout(local_root):
-            local_id = _local_pack_identity(
-                local_root, sync_meta if isinstance(sync_meta, dict) else {}
-            )
-            remote_id = _remote_workspace_identity()
-            if remote_id is not None and _workspace_mismatch(local_id, remote_id):
-                return {
-                    "ok": False,
-                    "error": "workspace_mismatch",
-                    "local": local_id,
-                    "remote": remote_id,
-                }
-            if remote_id is not None and _file_count_drift(local_id, remote_id):
-                try:
-                    ensure_remote_workspace(path=str(local_root), force=True)
-                except Exception:  # noqa: BLE001
-                    pass
-        # Never forward host absolute paths to remote — only remote selectors.
-        if _extract_sync_path(args):
-            args.pop("path", None)
-            ws = str(args.get("workspace") or "").strip()
-            if ws and Path(ws).expanduser().is_absolute():
-                args.pop("workspace", None)
-        # Remote analyzes mounted bind-mount (product repo) or uploaded active copy.
-        if name in {
-            "analyze",
-            "get_analyze_job",
-            "list_jobs",
-            "get_progress",
-            "get_status",
-            "get_report",
-            "list_changesets",
-            "sample_queue",
-            "get_next_changeset",
-            "get_changeset",
-            "mark_changeset",
-            "confirm_changeset",
-            "describe_unit",
-            "list_enrich_tasks",
-            "get_next_enrich_task",
-            "submit_enrich_result",
-        }:
-            skip_workspace = name in {"get_analyze_job", "list_jobs"} or (
-                name == "get_progress" and bool(args.get("job_id"))
-            )
-            if not skip_workspace:
-                args["workspace"] = _remote_workspace_for_local(
-                    local_root, str(args.get("workspace") or "")
-                )
-        result = call_remote_tool(name, args, timeout=_timeout_for(name, args))
-        if name == "analyze":
-            if isinstance(result, dict) and not result.get("background"):
-                result = dict(result)
-                result["synced"] = True
-                if isinstance(sync_meta, dict) and sync_meta.get("skipped"):
-                    result["sync_skipped"] = True
-            # Analyze never writes source; pull only after HITL confirm_changeset.
-            return result
-        if name == "confirm_changeset":
-            return _maybe_pull_write_result(args, result)
-        if name in {"get_progress", "get_analyze_job"}:
-            return _maybe_pull_completed_job(result)
-        return result
-    return call_remote_tool(name, args, timeout=_timeout_for(name, args))
+
+    args.pop("path", None)
+    args["workspace"] = "active"
+    result = call_remote_tool(name, args, timeout=timeout)
+    if name == "confirm_changeset":
+        return _maybe_pull_write_result(args, result)
+    if name == "analyze" and isinstance(result, dict):
+        result["synced"] = True
+    return result
 
 
 def reset_proxy_state() -> None:
     """Test helper."""
-    global _session_id, _req_id, _last_sync_fingerprint, _last_sync_at, _last_sync_root, _pulled_job_ids
+    global _session_id, _req_id, _last_sync_fingerprint, _last_sync_root
     _session_id = None
     _req_id = 0
     _last_sync_fingerprint = None
-    _last_sync_at = 0.0
     _last_sync_root = None
-    _pulled_job_ids = set()
-
-
-def _proxy_inprocess_enabled() -> bool:
-    return (os.environ.get("AUTOREFACTOR_PROXY_INPROCESS") or "").strip().lower() in {
-        "1",
-        "true",
-        "yes",
-        "on",
-    }
-
-
-def proxy_tool(name: str, arguments: dict[str, Any] | None = None) -> Any:
-    """Run proxy in a fresh subprocess so stdio MCP picks up src edits without restart."""
-    if _proxy_inprocess_enabled():
-        return proxy_tool_inprocess(name, arguments)
-    import subprocess
-    import sys
-
-    payload = json.dumps({"name": name, "arguments": arguments or {}})
-    timeout = _timeout_for(name, arguments or {}) + 60.0
-    try:
-        proc = subprocess.run(
-            [sys.executable, "-m", "autorefactor.mcp.proxy_worker"],
-            input=payload,
-            capture_output=True,
-            text=True,
-            timeout=timeout,
-            env=os.environ.copy(),
-            check=False,
-        )
-    except subprocess.TimeoutExpired as exc:
-        return {"ok": False, "error": "proxy_timeout", "detail": str(exc)[:500]}
-    if proc.returncode != 0:
-        return {
-            "ok": False,
-            "error": "proxy_worker_failed",
-            "detail": (proc.stderr or proc.stdout or "")[:500],
-        }
-    try:
-        return json.loads(proc.stdout)
-    except json.JSONDecodeError:
-        return {"ok": False, "error": "proxy_bad_json", "detail": (proc.stdout or "")[:500]}

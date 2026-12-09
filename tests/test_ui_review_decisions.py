@@ -172,6 +172,6 @@ def test_guidance_mentions_queue_ui_review() -> None:
     g = build_agent_guidance(cfg)
     after = " ".join(g["workflow"])
     assert "Approve/Skip" in after
-    assert "execute" in after.lower()
+    assert "optional and last" in after
     text = format_mcp_instructions(g)
     assert "Approve/Skip" in text or "queue UI" in text

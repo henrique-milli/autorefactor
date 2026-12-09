@@ -244,7 +244,9 @@ def test_proxy_get_next_changeset_tolerates_file_count_drift(
         return {"ok": True, "tool": name, "changeset_id": "cs1"}
 
     monkeypatch.setattr("autorefactor.mcp.remote.ensure_remote_workspace", fake_ensure)
-    monkeypatch.setattr("autorefactor.mcp.remote._remote_workspace_identity", fake_remote)
+    monkeypatch.setattr(
+        "autorefactor.mcp.remote._remote_workspace_identity", fake_remote
+    )
     monkeypatch.setattr("autorefactor.mcp.remote.call_remote_tool", fake_call)
 
     from autorefactor.mcp.remote import proxy_tool
@@ -271,7 +273,9 @@ def test_local_workspace_root_honors_env(tmp_path: Path, monkeypatch) -> None:
     reset_proxy_state()
 
 
-def test_resolve_sync_root_requires_explicit_path_from_home(tmp_path: Path, monkeypatch) -> None:
+def test_resolve_sync_root_requires_explicit_path_from_home(
+    tmp_path: Path, monkeypatch
+) -> None:
     reset_proxy_state()
     monkeypatch.chdir(Path.home())
     monkeypatch.delenv("AUTOREFACTOR_MCP_WORKSPACE", raising=False)
@@ -297,76 +301,42 @@ def test_resolve_sync_root_explicit_path(tmp_path: Path, monkeypatch) -> None:
     reset_proxy_state()
 
 
-def test_ensure_remote_skips_product_repo(tmp_path: Path, monkeypatch) -> None:
+def test_project_sticks_across_poll_and_queue_calls(
+    tmp_path: Path, monkeypatch
+) -> None:
+    from autorefactor.mcp import remote
+
     reset_proxy_state()
     repo = tmp_path / "autorefactor"
     (repo / "src" / "autorefactor").mkdir(parents=True)
-    (repo / "pyproject.toml").write_text("[project]\nname='ar'\n", encoding="utf-8")
-    monkeypatch.chdir(repo)
-    monkeypatch.delenv("AUTOREFACTOR_MCP_WORKSPACE", raising=False)
-    monkeypatch.setenv("AUTOREFACTOR_REMOTE_URL", "http://remote.test:8765")
+    (repo / "pyproject.toml").write_text("[project]\n")
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("AUTOREFACTOR_REMOTE_URL", "http://remote.test")
     monkeypatch.setattr(
-        "autorefactor.mcp.engine_recovery.ensure_remote_engine",
-        lambda **kwargs: True,
+        "autorefactor.mcp.engine_recovery.ensure_remote_engine", lambda: True
     )
+    uploads = []
 
-    def boom(*_args, **_kwargs):  # noqa: ANN001
-        raise AssertionError("must not POST the product repo")
+    def upload(root, **kwargs):
+        uploads.append(root)
+        return {"ok": True}
 
-    monkeypatch.setattr("autorefactor.mcp.remote.sync_workspace_http", boom)
+    def call(name, args, **kwargs):
+        assert "path" not in args
+        if name != "workspace_status":
+            assert args["workspace"] == "active"
+        return {"ok": True, "source": str(repo), "label": repo.name}
 
-    from autorefactor.mcp.remote import ensure_remote_workspace
-
-    result = ensure_remote_workspace(force=True)
-    assert result["ok"] is True
-    assert result["skipped"] is True
-    assert result["reason"] == "product_repo_mounted"
+    monkeypatch.setattr(remote, "sync_workspace_http", upload)
+    monkeypatch.setattr(remote, "call_remote_tool", call)
+    assert remote.proxy_tool("analyze", {"path": str(repo)})["ok"]
+    assert remote.proxy_tool("get_report")["ok"]
+    (repo / "new.py").write_text("x = 1")
+    assert remote.proxy_tool("get_progress", {"job_id": "1"})["ok"]
+    assert uploads == [repo]
+    assert remote.proxy_tool("mark_changeset", {"status": "done"})["ok"]
+    assert uploads == [repo, repo]
     reset_proxy_state()
-    monkeypatch.delenv("AUTOREFACTOR_REMOTE_URL", raising=False)
-
-
-def test_proxy_product_repo_uses_mounted_workspace(tmp_path: Path, monkeypatch) -> None:
-    reset_proxy_state()
-    repo = tmp_path / "autorefactor"
-    (repo / "src" / "autorefactor").mkdir(parents=True)
-    (repo / "pyproject.toml").write_text("[project]\nname='ar'\n", encoding="utf-8")
-    monkeypatch.chdir(repo)
-    monkeypatch.delenv("AUTOREFACTOR_MCP_WORKSPACE", raising=False)
-    monkeypatch.setenv("AUTOREFACTOR_REMOTE_URL", "http://remote.test:8765")
-
-    remote_calls: list[tuple[str, dict | None]] = []
-
-    def fake_call(name: str, arguments=None, **kwargs):  # noqa: ANN001
-        remote_calls.append((name, arguments))
-        if name == "analyze":
-            return {"ok": True, "background": True, "job_id": "abc"}
-        return {"ok": True, "tool": name}
-
-    monkeypatch.setattr(
-        "autorefactor.mcp.remote.ensure_remote_workspace",
-        lambda **kwargs: {"ok": True, "skipped": True, "reason": "product_repo_mounted"},
-    )
-    monkeypatch.setattr("autorefactor.mcp.remote.call_remote_tool", fake_call)
-
-    from autorefactor.mcp.remote import proxy_tool
-
-    status = proxy_tool("get_status", {})
-    assert status["tool"] == "get_status"
-    assert remote_calls[-1][1]["workspace"] == "mounted"
-
-    remote_calls.clear()
-    result = proxy_tool(
-        "analyze",
-        {
-            "background": True,
-            "workspace": "/home/dev/Git/flutter/janus-bonus",
-        },
-    )
-    assert result["ok"] is True
-    assert remote_calls[-1][1]["workspace"] == "mounted"
-
-    reset_proxy_state()
-    monkeypatch.delenv("AUTOREFACTOR_REMOTE_URL", raising=False)
 
 
 def test_proxy_non_product_host_path_uses_active(tmp_path: Path, monkeypatch) -> None:
@@ -386,7 +356,12 @@ def test_proxy_non_product_host_path_uses_active(tmp_path: Path, monkeypatch) ->
 
     monkeypatch.setattr(
         "autorefactor.mcp.remote.ensure_remote_workspace",
-        lambda **kwargs: {"ok": True, "file_count": 3, "label": "janus-bonus", "source": str(proj)},
+        lambda **kwargs: {
+            "ok": True,
+            "file_count": 3,
+            "label": "janus-bonus",
+            "source": str(proj),
+        },
     )
     monkeypatch.setattr(
         "autorefactor.mcp.remote._remote_workspace_identity",
@@ -398,7 +373,7 @@ def test_proxy_non_product_host_path_uses_active(tmp_path: Path, monkeypatch) ->
 
     proxy_tool(
         "analyze",
-        {"background": True, "workspace": "/home/dev/Git/flutter/janus-bonus"},
+        {"background": True, "workspace": str(proj)},
     )
     assert remote_calls[-1][1]["workspace"] == "active"
 
@@ -455,10 +430,9 @@ def test_proxy_playbook_and_status_skip_sync(tmp_path: Path, monkeypatch) -> Non
 
     book = proxy_tool("get_agent_playbook", {})
     assert book["ok"] is True
-    assert book.get("local") is True
-    assert "workflow" in book
+    assert book["tool"] == "get_agent_playbook"
     assert sync_calls == []
-    assert "get_agent_playbook" not in remote_calls
+    assert "get_agent_playbook" in remote_calls
 
     setup = proxy_tool("get_setup_requirements", {})
     assert "needs_setup" in setup

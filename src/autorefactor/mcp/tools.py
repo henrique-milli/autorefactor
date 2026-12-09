@@ -82,33 +82,9 @@ def tool_workspace_status() -> dict[str, Any]:
 
 def tool_sync_workspace(path: str | None = None) -> dict[str, Any]:
     """Upload a local project tree to the remote active workspace (tar.gz over HTTP)."""
-    from autorefactor.mcp.remote import (
-        SyncRootError,
-        ensure_remote_workspace,
-        remote_enabled,
-    )
-
-    if remote_enabled():
-        try:
-            result = ensure_remote_workspace(path=path, force=True)
-            result.setdefault("ok", True)
-            result["synced"] = not result.get("skipped")
-            result["next_step"] = (
-                "Call analyze(path=<same>, background=true) or analyze() after this sync."
-            )
-            return result
-        except SyncRootError as exc:
-            return {
-                "ok": False,
-                "error": "sync_path_required",
-                "detail": str(exc),
-                "next_step": (
-                    "Pass path='/absolute/path/to/project' or set AUTOREFACTOR_MCP_WORKSPACE. "
-                    "CLI equivalent: autorefactor sync -w /path/to/project"
-                ),
-            }
-        except Exception as exc:  # noqa: BLE001
-            return {"ok": False, "error": "sync_failed", "detail": str(exc)[:500]}
+    proxied = _maybe_proxy("sync_workspace", {"path": path})
+    if proxied is not None:
+        return proxied
     return {
         "ok": False,
         "error": "sync_unavailable",
@@ -580,36 +556,6 @@ def _stale_report_banner(fresh: dict[str, Any]) -> str:
     )
 
 
-def _prep_coverage_cta(out_dir: Path) -> dict[str, Any] | None:
-    """Single prep-phase coverage question — not per ensure_tests item."""
-    from autorefactor.changesets import ChangesetStatus
-    from autorefactor.queue import load_queue
-
-    items = load_queue(out_dir)
-    ensure = [
-        c
-        for c in items
-        if (c.action or "").strip().lower() == "ensure_tests"
-        and c.status in {ChangesetStatus.PENDING, ChangesetStatus.IN_PROGRESS}
-    ]
-    if not ensure:
-        return None
-    targets = sum(len(c.targets or []) for c in ensure)
-    batched = any((c.metrics_delta or {}).get("batched_ensure_tests_prep") for c in ensure)
-    return {
-        "ensure_tests_count": len(ensure),
-        "target_units": targets,
-        "batched": batched,
-        "question": (
-            "You are about to refactor without full test coverage. Push coverage to the limit "
-            "on all flagged production code before any structural refactors?"
-        ),
-        "reply_format": "yes or no",
-        "if_yes": "Drain ensure_tests with auto_proceed; never ask per class.",
-        "if_no": "confirm_changeset(skip) on each ensure_tests, then structural refactors.",
-    }
-
-
 def tool_get_report(
     out: str | None = None,
     workspace: str | None = None,
@@ -677,27 +623,11 @@ def tool_get_report(
         banner = payload.get("stale_banner") or _stale_report_banner(fresh)
         excerpt = payload.get("report_excerpt") or ""
         payload["report_excerpt"] = f"{banner}\n\n{excerpt}".strip()
-    prep = _prep_coverage_cta(out_dir)
-    if prep is not None:
-        payload["prep_coverage_cta"] = prep
     if not is_stale:
-        slug = out_dir.name
-        queue_url = f"http://localhost:3000/runs/{slug}/queue"
-        bits = [
-            f"Queue UI: {queue_url} — Approve/Skip HITL items there, then tell me to execute the approved queue.",
-        ]
-        if prep is not None:
-            bits.append(
-                "Before structural walk: answer prep coverage yes/no "
-                f"({prep.get('ensure_tests_count', 0)} ensure_tests pending)."
-            )
-        else:
-            bits.append("No ensure_tests prep pending — ready for queue walk when you say so.")
-        existing = (payload.get("next_step") or "").strip()
-        payload["next_step"] = f"{' '.join(bits)}" + (f" {existing}" if existing else "")
-        payload["queue_url"] = queue_url
-        payload["execute_cta"] = (
-            "After Approve/Skip in the queue UI, tell the agent to execute the approved items."
+        payload["queue_url"] = f"http://localhost:3000/runs/{out_dir.name}/queue"
+        payload["next_step"] = (
+            "For refactoring, finish pending enrichment and call get_next_changeset. "
+            "Leave human decisions for optional final review."
         )
     return payload
 
@@ -834,7 +764,9 @@ def _prep_units_unresolved(out_dir: Path, cs) -> tuple[bool, list[str]]:  # noqa
 
 def _peek_loop(out_dir: Path, *, threshold: float) -> str:
     """What the agent should do next after the current item: autorun | hitl | waiting | done."""
-    result = _queue_store(out_dir).next_pending(min_confidence=threshold)
+    result = _queue_store(out_dir).next_pending(
+        min_confidence=threshold, unresolved=lambda c: _prep_units_unresolved(out_dir, c)[0]
+    )
     if result.done or result.changeset is None:
         return "done"
     if result.hitl_reason == "blocked_deps":
@@ -861,7 +793,15 @@ def _loop_payload(
         loop = "hitl"
     else:
         loop = _peek_loop(out_dir, threshold=threshold)
-    return {"loop": loop, "queue_counts": counts}
+    payload = {"loop": loop, "queue_counts": counts}
+    if current_auto_proceed is None:
+        payload["next_step"] = {
+            "autorun": "Immediately call get_next_changeset and continue without asking.",
+            "hitl": "Run tests and summarize changes. Leave pending items for optional final review.",
+            "waiting": "Run tests and report unmet dependencies. Leave dependent work pending.",
+            "done": "Run the project test suite and report results.",
+        }[loop]
+    return payload
 
 
 def tool_sample_queue(
@@ -1055,7 +995,9 @@ def tool_get_next_changeset(
         blocked["queue_counts"] = _queue_counts(out_dir, threshold=threshold)
         return blocked
     store = _queue_store(out_dir)
-    result = store.next_pending(min_confidence=threshold)
+    result = store.next_pending(
+        min_confidence=threshold, unresolved=lambda c: _prep_units_unresolved(out_dir, c)[0]
+    )
     if result.done:
         counts = _queue_counts(out_dir, threshold=threshold)
         return {
@@ -1070,20 +1012,10 @@ def tool_get_next_changeset(
         }
     assert result.changeset is not None
     cs = result.changeset
-    needs_confirmation = bool(result.needs_confirmation)
-    unresolved, target_paths = _prep_units_unresolved(out_dir, cs)
-    if unresolved:
-        needs_confirmation = True
+    needs_confirmation = result.needs_confirmation
     hitl_reason = result.hitl_reason
-    waiting = hitl_reason == "blocked_deps" and not unresolved
-    if waiting:
-        needs_confirmation = False
-    if unresolved and not hitl_reason:
-        hitl_reason = "units_unresolved"
+    waiting = hitl_reason == "blocked_deps"
     ui_approved = (cs.user_decision or "").strip().lower() == "proceed"
-    if ui_approved and not waiting and not unresolved:
-        needs_confirmation = False
-        hitl_reason = None
     auto_proceed = (not needs_confirmation) and not waiting
     # Autorun must stay lean — full MAX_SOURCE_CHARS snippets in digests time out MCP
     # on large multi-repo queues. Reserve full enrich for HITL confirmation only.
@@ -1105,7 +1037,8 @@ def tool_get_next_changeset(
             for t in (cs.targets or [])
         ]
         digest = _hitl_digest(cs, threshold, enriched_targets=enriched_targets)
-    if unresolved:
+    if hitl_reason == "units_unresolved":
+        target_paths = [f"{t.repo}/{t.path}" if t.repo else t.path for t in cs.targets]
         paths_note = ", ".join(f"`{p}`" for p in target_paths) or "(no targets)"
         digest += f"\nunits_unresolved: no index units match targets {paths_note}"
     describe_mode = (
@@ -1127,13 +1060,8 @@ def tool_get_next_changeset(
             "Proceed with this changeset, skip it, or mark blocked?",
         ]
         questions.insert(0, digest)
-    action_l = (cs.action or "").strip().lower()
     if waiting:
-        next_step = (
-            "loop=waiting: dependencies are not done. Do not confirm_changeset(proceed) "
-            "and do not ask the user to confirm this item. Drain or skip the blocking "
-            "prep changeset first, then call get_next_changeset again."
-        )
+        next_step = "loop=waiting: Leave unmet dependencies pending. Run tests and report blockers."
     elif auto_proceed and ui_approved:
         next_step = (
             "loop=autorun: UI already approved (user_decision=proceed). Do not ask again. "
@@ -1147,50 +1075,10 @@ def tool_get_next_changeset(
             "call get_next_changeset. Drain the entire autorun streak before stopping. "
             "Do not apply optional_choices unless the user already opted in."
         )
-    elif action_l == "document":
-        next_step = (
-            "loop=hitl prep/document: Present hitl_review with code snippets; ask proceed/skip/blocked. "
-            "Proceed = write in-source docs for targets"
-            + (
-                " (server will apply generated descriptions when describe_mode=describe)"
-                if describe_mode == "describe"
-                else " (agent writes docs; describe_mode=raw has no generated text to apply)"
-            )
-            + ". Do not offer a separate write_docs optional — that is this item. "
-            "Or point the user to Approve/Skip in the queue UI, then execute."
-        )
-    elif action_l == "ensure_tests":
-        next_step = (
-            "loop=autorun prep/ensure_tests: Do NOT ask the user — prep coverage yes/no already "
-            "decided. Proceed means write or expand characterization tests for listed targets "
-            "until Jacoco-relevant behavior is covered (test file exists ≠ done). "
-            "Call confirm_changeset(decision=proceed) if prep was yes, skip if prep was no, "
-            "then mark_changeset and get_next_changeset. Never show per-class proceed/skip/blocked."
-        )
-    elif hitl_reason == "architectural_wiring":
-        next_step = (
-            "loop=hitl architectural_wiring: Present hitl_review with code snippets; ask wire_kafka_consumer vs "
-            "remove_dead_wiring (or skip/blocked). Do not auto-apply extract_shared on "
-            "test-only handlers. Or finish Approve/Skip in the queue UI, then execute."
-        )
-    elif hitl_reason == "security_sensitive":
-        next_step = (
-            "loop=hitl security_sensitive: Present hitl_review with code snippets; never auto_proceed on committed "
-            "secrets/credentials. Ask proceed/skip/blocked; rotate secrets and externalize "
-            "via env/vault if proceeding. Or finish Approve/Skip in the queue UI, then execute."
-        )
-    elif hitl_reason == "plan_review":
-        next_step = (
-            "loop=hitl plan_review: Planner marked this for human review. Present hitl_review "
-            "with rationale and code snippets; ask proceed/skip/blocked. "
-            "Or finish Approve/Skip in the queue UI, then execute."
-        )
     else:
         next_step = (
-            "loop=hitl: Present hitl_review (title, rationale, code snippets) to the user; "
-            "ask proceed/skip/blocked; pass selected optional_choices into confirm_changeset. "
-            "Do not decide without an explicit user reply. "
-            "Or finish Approve/Skip in the queue UI, then tell you to execute the approved queue."
+            "loop=hitl: Leave this item pending. Run tests, summarize completed work and "
+            "offer optional final review via the queue URL or hitl_review."
         )
     changeset_dump = cs.model_dump(mode="json")
     changeset_dump["targets"] = enriched_targets
@@ -1356,7 +1244,7 @@ def _hitl_choice_groups(
         if confirm is not None:
             decisions.insert(0, confirm)
     # Prep actions ARE the work: do not bolt on redundant optionals.
-    # write_docs / ensure_full_coverage are phase-level (prep CTA), not per-refactor add-ons.
+    # Documentation and coverage are separate changesets.
     optional: list[dict[str, str]] = []
     if hitl_reason == "architectural_wiring":
         optional = [
@@ -1519,19 +1407,6 @@ def tool_confirm_changeset(
 
     def _with_loop(payload: dict[str, Any]) -> dict[str, Any]:
         payload.update(_loop_payload(out_dir, threshold=threshold))
-        loop = payload["loop"]
-        if loop == "autorun":
-            payload["next_step"] = (
-                "Do not ask the user. Immediately call get_next_changeset and continue "
-                "the autorun streak."
-            )
-        elif loop == "hitl":
-            payload.setdefault(
-                "next_step",
-                "Call get_next_changeset; show hitl_digest and ask the user before confirming.",
-            )
-        else:
-            payload.setdefault("next_step", "Changeset queue empty.")
         return payload
 
     if decision_l in {"skip", "skipped"}:
@@ -1578,7 +1453,6 @@ def tool_confirm_changeset(
             if p not in touched:
                 touched.append(p)
 
-    _sync_local_before_mark_verify()
     verify_ws = _verify_workspace_root(ws)
 
     from autorefactor.freshness import confirm_apply_baselines, target_paths_fingerprint
@@ -1626,7 +1500,7 @@ def tool_confirm_changeset(
         "docs_written": docs_written,
         "agent_test_brief": agent_test_brief,
         "next_step": " ".join(next_bits),
-        "loop": "autorun" if item.confidence >= threshold else "hitl",
+        "loop": "autorun",  # The current item has already been confirmed.
         "queue_counts": _queue_counts(out_dir, threshold=threshold),
     }
     if pre_confirm_warnings:
@@ -1975,18 +1849,6 @@ def _patch_changeset(store: ChangesetStore, changeset_id: str, **updates: Any) -
     raise KeyError(f"changeset not found: {changeset_id}")
 
 
-def _sync_local_before_mark_verify() -> None:
-    """Upload local IDE edits before done-mark fingerprint checks (remote MCP queue walk)."""
-    from autorefactor.mcp.remote import ensure_remote_workspace, remote_enabled
-
-    if not remote_enabled():
-        return
-    try:
-        ensure_remote_workspace(force=True)
-    except Exception:  # noqa: BLE001
-        pass
-
-
 def _verify_workspace_root(workspace: Path) -> Path:
     """Prefer the local project root for apply verification when proxying to remote."""
     from autorefactor.mcp.remote import _local_workspace_root, remote_enabled
@@ -2091,7 +1953,6 @@ def tool_mark_changeset(
         return {"ok": False, "error": "not_found", "out_dir": str(out_dir)}
     status_enum = ChangesetStatus(status)
     if status_enum == ChangesetStatus.DONE:
-        _sync_local_before_mark_verify()
         try:
             ws = resolve_analyze_workspace(workspace)
         except RuntimeError:
@@ -2125,25 +1986,6 @@ def tool_mark_changeset(
         "changeset": updated.model_dump(mode="json"),
     }
     payload.update(_loop_payload(out_dir, threshold=threshold))
-    if payload["loop"] == "autorun":
-        payload["next_step"] = (
-            "Do not ask the user. Immediately call get_next_changeset and continue "
-            "the autorun streak."
-        )
-    elif payload["loop"] == "hitl":
-        payload["next_step"] = (
-            "Call get_next_changeset; show hitl_digest and ask the user before confirming. "
-            "Or finish Approve/Skip in the queue UI, then tell you to execute."
-        )
-    else:
-        suite_hint = (
-            "Before claiming done: run the project test suite once "
-            "(mvn test / pytest / npm test — whatever the repo uses) and report results."
-        )
-        if payload["loop"] == "done" or status_enum == ChangesetStatus.DONE:
-            payload["next_step"] = f"Changeset queue empty or autorun streak ended. {suite_hint}"
-        else:
-            payload["next_step"] = f"Changeset queue empty. {suite_hint}"
     return payload
 
 

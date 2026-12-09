@@ -2,10 +2,15 @@ from __future__ import annotations
 
 import json
 import re
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
-from autorefactor.changesets.models import Changeset, ChangesetStatus, NextChangesetResult
+from autorefactor.changesets.models import (
+    Changeset,
+    ChangesetStatus,
+    NextChangesetResult,
+)
 from autorefactor.changesets.ranking import coverage_first_mode, prep_rank
 
 _HITL_AT_THRESHOLD_ACTIONS = frozenset({"delete_duplicate", "merge"})
@@ -355,7 +360,6 @@ def changeset_needs_hitl(
     if decision == "proceed":
         return False, None
     action = (changeset.action or "").strip().lower()
-    # Coverage prep is gated once at the prep-phase CTA — never per-item HITL.
     if action == "ensure_tests":
         return False, None
     if security_sensitive_hitl(changeset):
@@ -481,13 +485,10 @@ def hitl_questions_for_reason(
         return [
             f"Waiting: dependencies not done yet: {deps}.",
             f"'{changeset.title}' ({changeset.action}) cannot apply until prep is complete.",
-            "This is not a confirmation prompt — drain or skip the blocking prep item first.",
+            "Leave this item pending until its prerequisites are complete.",
         ]
-    if reason == "ensure_tests":
-        return [
-            "ensure_tests prep is decided once at the prep-phase coverage CTA (yes/no).",
-            "Do not ask proceed/skip/blocked on individual ensure_tests items.",
-        ]
+    if reason == "units_unresolved":
+        return ["Targets could not be resolved in the index. Leave this item pending for review."]
     if reason == "security_sensitive":
         return [
             "Security-sensitive finding (committed secret or unsafe access policy) — never auto_proceed.",
@@ -626,9 +627,8 @@ class ChangesetStore:
                 return updated
         raise KeyError(f"changeset not found: {changeset_id}")
 
-    def _sort_pending_key(self, c: Changeset) -> tuple:
-        items = self.load()
-        cov_first = coverage_first_mode(items)
+    @staticmethod
+    def _sort_pending_key(c: Changeset, cov_first: bool) -> tuple:
         ui_approved = 1 if (c.user_decision or "").strip().lower() == "proceed" else 0
         return (
             -(1 if c.status == ChangesetStatus.IN_PROGRESS else 0),
@@ -643,56 +643,48 @@ class ChangesetStore:
     def _deps_satisfied(changeset: Changeset, ids_done: set[str]) -> bool:
         return all(dep in ids_done for dep in (changeset.depends_on or []))
 
-    def next_pending(self, *, min_confidence: float = 0.0) -> NextChangesetResult:
+    def next_pending(
+        self, *, min_confidence: float = 0.0,
+        unresolved: Callable[[Changeset], bool] | None = None,
+    ) -> NextChangesetResult:
+        items = self.load()
         pending = [
             c
-            for c in self.load()
+            for c in items
             if c.status in {ChangesetStatus.PENDING, ChangesetStatus.IN_PROGRESS}
         ]
         if not pending:
             return NextChangesetResult(done=True)
-        # While any UI-approved proceed items remain, execute only those (+ in_progress).
-        ui_approved = [
-            c
-            for c in pending
-            if (c.user_decision or "").strip().lower() == "proceed"
-        ]
-        if ui_approved:
-            pending = [
-                c
-                for c in pending
-                if (c.user_decision or "").strip().lower() == "proceed"
-                or c.status == ChangesetStatus.IN_PROGRESS
-            ]
-        # Only DONE dependencies unblock dependents (SKIPPED/BLOCKED do not).
-        ids_done = {
-            c.id for c in self.load() if c.status == ChangesetStatus.DONE
-        }
-        ready = [c for c in pending if self._deps_satisfied(c, ids_done)]
-        if not ready:
-            blocked = [c for c in pending if not self._deps_satisfied(c, ids_done)]
-            blocked.sort(key=self._sort_pending_key)
-            chosen = blocked[0]
+        ids_done = {c.id for c in items if c.status == ChangesetStatus.DONE}
+        cov_first = coverage_first_mode(items)
+        pending.sort(key=lambda c: self._sort_pending_key(c, cov_first))
+        review = None
+        for chosen in pending:
+            if not self._deps_satisfied(chosen, ids_done):
+                continue
+            needs, reason = changeset_needs_hitl(chosen, min_confidence, queue=items)
+            if not needs and unresolved and unresolved(chosen):
+                needs, reason = True, "units_unresolved"
+            if not needs:
+                return NextChangesetResult(changeset=chosen)
+            if review is None:
+                review = chosen, reason
+        if review is None:
+            chosen = pending[0]
             unmet = [d for d in (chosen.depends_on or []) if d not in ids_done]
             return NextChangesetResult(
                 changeset=chosen,
-                needs_confirmation=False,
                 hitl_reason="blocked_deps",
                 questions=hitl_questions_for_reason(
                     chosen, min_confidence, "blocked_deps", unmet_deps=unmet
                 ),
             )
-        ready.sort(key=self._sort_pending_key)
-        chosen = ready[0]
-        all_items = self.load()
-        needs, reason = changeset_needs_hitl(
-            chosen, min_confidence, deps_satisfied=True, queue=all_items
+        chosen, reason = review
+        return NextChangesetResult(
+            changeset=chosen,
+            needs_confirmation=True,
+            hitl_reason=reason,
+            questions=hitl_questions_for_reason(chosen, min_confidence, reason)
+            if reason
+            else [],
         )
-        if needs and reason:
-            return NextChangesetResult(
-                changeset=chosen,
-                needs_confirmation=True,
-                hitl_reason=reason,
-                questions=hitl_questions_for_reason(chosen, min_confidence, reason),
-            )
-        return NextChangesetResult(changeset=chosen)
