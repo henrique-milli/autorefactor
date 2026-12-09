@@ -430,105 +430,6 @@ def import_tar_gz(
         raise
 
 
-def _safe_tar_members(tar: tarfile.TarFile) -> list[tarfile.TarInfo]:
-    members: list[tarfile.TarInfo] = []
-    for member in tar.getmembers():
-        name = member.name.replace("\\", "/")
-        if name.startswith("/") or ".." in Path(name).parts:
-            raise RuntimeError(f"Unsafe tar member: {member.name}")
-        if Path(name).name == META_NAME:
-            continue
-        members.append(member)
-    return members
-
-
-def export_active_tar_gz(
-    dest: BinaryIO | Path | None = None,
-    *,
-    paths: list[str] | None = None,
-) -> bytes | dict:
-    """Pack the active workspace into a gzipped tar (excludes sync meta).
-
-    When ``dest`` is None, returns the raw bytes. Otherwise writes to ``dest``
-    and returns pack metadata (same shape as ``pack_workspace_tar_gz``).
-    """
-    active = _active_workspace_if_present()
-    if active is None:
-        raise RuntimeError("No prepared workspace to export")
-
-    if paths:
-        wanted = {p.replace("\\", "/").lstrip("./") for p in paths if p}
-        # Single-root workspaces are indexed under the workspace dir name (repo="active"),
-        # so touched paths arrive as "active/src/…" while files are root-relative "src/…".
-        prefix = f"{active.name}/"
-        wanted = wanted | {
-            p[len(prefix) :] for p in list(wanted) if p.startswith(prefix)
-        }
-        files = sorted(f for f in list_workspace_files(active) if f in wanted)
-        if not files:
-            # Fall back to walking requested paths that exist on disk
-            files = []
-            for rel in sorted(wanted):
-                path = active / rel
-                if path.is_file():
-                    files.append(rel)
-    else:
-        files = list_workspace_files(active)
-
-    buf: BinaryIO
-    close = False
-    return_bytes = dest is None
-    if return_bytes:
-        buf = io.BytesIO()
-    elif isinstance(dest, Path):
-        dest.parent.mkdir(parents=True, exist_ok=True)
-        buf = dest.open("wb")
-        close = True
-    else:
-        assert dest is not None
-        buf = dest
-
-    try:
-        with tarfile.open(fileobj=buf, mode="w:gz", format=tarfile.PAX_FORMAT) as tar:
-            for rel in files:
-                path = active / rel
-                if not path.is_file():
-                    continue
-                tar.add(path, arcname=rel)
-        meta = {"root": str(active), "file_count": len(files), "files_sample": files[:20]}
-        if return_bytes:
-            assert isinstance(buf, io.BytesIO)
-            return buf.getvalue()
-        return meta
-    finally:
-        if close:
-            buf.close()
-
-
-def extract_tar_gz_into(data: bytes, dest: Path) -> list[str]:
-    """Extract a gzipped tar into ``dest``, returning relative paths written."""
-    dest = dest.resolve()
-    dest.mkdir(parents=True, exist_ok=True)
-    written: list[str] = []
-    with tarfile.open(fileobj=io.BytesIO(data), mode="r:gz") as tar:
-        members = _safe_tar_members(tar)
-        for member in members:
-            if not member.isfile():
-                continue
-            name = member.name.replace("\\", "/").lstrip("./")
-            target = (dest / name).resolve()
-            if not str(target).startswith(str(dest) + os.sep) and target != dest:
-                raise RuntimeError(f"Unsafe tar member escapes dest: {member.name}")
-            target.parent.mkdir(parents=True, exist_ok=True)
-            src = tar.extractfile(member)
-            if src is None:
-                continue
-            with src, target.open("wb") as out:
-                shutil.copyfileobj(src, out)
-            written.append(name)
-    return written
-
-
 def validate_git_url(git_url: str) -> str:
     """Return cleaned git URL or raise if unsafe / unsupported."""
     url = (git_url or "").strip()
@@ -549,7 +450,7 @@ def validate_git_url(git_url: str) -> str:
             raise RuntimeError(
                 "Do not put tokens or credentials in git_url. "
                 "Set AUTOREFACTOR_GIT_TOKEN (or GITHUB_TOKEN) on the MCP server instead. "
-                "For local projects prefer analyze (auto-sync) or sync_workspace."
+                "For local projects use analyze or refactor."
             )
     if lowered.startswith(("https://", "http://", "ssh://")) or url.startswith("git@"):
         return url

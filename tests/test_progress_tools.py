@@ -46,7 +46,7 @@ def test_get_progress_without_id_resolves_active(tmp_path: Path, monkeypatch) ->
     assert progress["status"] == "running"
     assert isinstance(progress.get("events"), list)
 
-    alias = T.tool_get_analyze_job(started["job_id"])
+    alias = T.tool_get_progress(job_id=started["job_id"])
     assert alias["job_id"] == started["job_id"]
     assert "events" in alias
 
@@ -160,21 +160,23 @@ def test_proxy_list_jobs_and_get_progress(tmp_path: Path, monkeypatch) -> None:
     monkeypatch.setattr("autorefactor.mcp.remote.ensure_remote_workspace", fake_ensure)
     monkeypatch.setattr("autorefactor.mcp.remote.call_remote_tool", fake_call)
 
-    listed = T.tool_list_jobs(limit=5)
+    from autorefactor.mcp.remote import proxy_tool
+
+    listed = proxy_tool("list_jobs", {"limit": 5})
     assert listed["tool"] == "list_jobs"
     assert any(c[0] == "list_jobs" for c in calls)
 
-    progress = T.tool_get_progress(workspace=None, out=None)
+    progress = proxy_tool("get_progress")
     assert progress["tool"] == "get_progress"
     progress_args = [c[1] for c in calls if c[0] == "get_progress"][-1]
     assert progress_args.get("workspace") == "active"
 
-    by_id = T.tool_get_progress(job_id="abc123")
+    by_id = proxy_tool("get_progress", {"job_id": "abc123"})
     assert by_id["tool"] == "get_progress"
     by_id_args = [c[1] for c in calls if c[0] == "get_progress"][-1]
     assert "workspace" not in by_id_args or by_id_args.get("workspace") in {None, "active"}
 
-    status = T.tool_get_status()
+    status = proxy_tool("get_status")
     assert status["tool"] == "get_status"
 
     reset_proxy_state()

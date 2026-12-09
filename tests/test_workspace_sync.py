@@ -9,8 +9,6 @@ import pytest
 from autorefactor.workspace_sync import (
     clone_git_workspace,
     clone_git_workspaces,
-    export_active_tar_gz,
-    extract_tar_gz_into,
     import_tar_gz,
     list_workspace_files,
     pack_workspace_tar_gz,
@@ -225,39 +223,6 @@ def test_list_workspace_includes_jacoco_xml_under_target(tmp_path: Path) -> None
     assert "src/a.py" in files
     assert any(f.endswith("jacoco.xml") for f in files)
     assert not any(f.endswith(".class") for f in files)
-
-
-def test_export_active_and_extract_roundtrip(tmp_path: Path, monkeypatch) -> None:
-    home = tmp_path / "home"
-    home.mkdir()
-    monkeypatch.setenv("HOME", str(home))
-
-    src = tmp_path / "proj"
-    (src / "src").mkdir(parents=True)
-    (src / "src" / "a.py").write_text("print(1)\n", encoding="utf-8")
-    (src / "dirty.txt").write_text("uncommitted\n", encoding="utf-8")
-
-    buf_path = tmp_path / "w.tgz"
-    pack_workspace_tar_gz(src, buf_path)
-    import_tar_gz(buf_path.read_bytes(), label="proj", source=str(src))
-
-    exported = export_active_tar_gz()
-    assert isinstance(exported, (bytes, bytearray))
-    assert len(exported) > 20
-
-    dest = tmp_path / "pulled"
-    written = extract_tar_gz_into(bytes(exported), dest)
-    assert "src/a.py" in written
-    assert "dirty.txt" in written
-    assert (dest / "src" / "a.py").read_text(encoding="utf-8") == "print(1)\n"
-    assert (dest / "dirty.txt").read_text(encoding="utf-8") == "uncommitted\n"
-
-    # paths filter
-    subset = export_active_tar_gz(paths=["src/a.py"])
-    dest2 = tmp_path / "pulled2"
-    written2 = extract_tar_gz_into(bytes(subset), dest2)
-    assert written2 == ["src/a.py"]
-    assert not (dest2 / "dirty.txt").exists()
 
 
 # ---------------------------------------------------------------- secret floor

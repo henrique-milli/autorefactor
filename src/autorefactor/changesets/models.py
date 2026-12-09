@@ -38,6 +38,7 @@ class Changeset(BaseModel):
     notes: str = ""
     # UI decide-now / agent-execute-later: proceed | skip | blocked
     user_decision: str | None = None
+    target_fingerprint: str | None = None
 
 
 class NextChangesetResult(BaseModel):

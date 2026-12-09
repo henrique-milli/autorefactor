@@ -4,7 +4,11 @@ import hashlib
 from typing import Any
 
 from autorefactor.domain import CodeUnit, Finding, UnitKind
-from autorefactor.enrich_queue.models import EnrichTask, EnrichTaskKind, EnrichTaskStatus
+from autorefactor.enrich_queue.models import (
+    EnrichTask,
+    EnrichTaskKind,
+    EnrichTaskStatus,
+)
 from autorefactor.enrich_queue.store import EnrichTaskStore, enrich_queue_path
 
 
@@ -46,7 +50,9 @@ def build_enrich_tasks(
                     "repo": unit.repo,
                     "path": unit.path,
                     "qualified_name": unit.qualified_name,
-                    "kind": unit.kind.value if hasattr(unit.kind, "value") else str(unit.kind),
+                    "kind": unit.kind.value
+                    if hasattr(unit.kind, "value")
+                    else str(unit.kind),
                     "language": unit.language,
                     "source_snippet": (unit.source_snippet or "")[:4000],
                     "instruction": (
@@ -64,7 +70,16 @@ def build_enrich_tasks(
             conflict_components(findings, units_by_id),
             max_size=max(1, max_plan_component_size),
         )
-        for i, comp in enumerate(components):
+        # Pack small independent groups into one request without splitting related findings.
+        batches: list[list[Finding]] = []
+        for component in components:
+            if (
+                not batches
+                or len(batches[-1]) + len(component) > max_plan_component_size
+            ):
+                batches.append([])
+            batches[-1].extend(component)
+        for i, comp in enumerate(batches):
             key = ",".join(sorted(f.id for f in comp))
             tasks.append(
                 EnrichTask(
@@ -72,7 +87,16 @@ def build_enrich_tasks(
                     kind=EnrichTaskKind.PLAN,
                     priority=500 - i,
                     payload={
-                        "component_id": f"c{i}",
+                        "locations": {
+                            uid: {
+                                "repo": units_by_id[uid].repo,
+                                "path": units_by_id[uid].path,
+                                "symbol": units_by_id[uid].qualified_name,
+                            }
+                            for f in comp
+                            for uid in f.unit_ids
+                            if uid in units_by_id
+                        },
                         "findings": [
                             {
                                 "id": f.id,
@@ -89,9 +113,9 @@ def build_enrich_tasks(
                             for f in comp
                         ],
                         "instruction": (
-                            "Plan refactor actions for this finding cluster. "
-                            'Return JSON: {"decisions": [{"title", "action", "rationale", '
-                            '"confidence", "finding_ids", "unit_ids", "valid"}]}.'
+                            "Check each finding against the local code. Reject false positives with valid=false. Cover each finding ID exactly once. "
+                            'Return JSON: {"decisions": [{"title":"...", "action":"split", "rationale":"...", '
+                            '"confidence":0.8, "finding_ids":["..."], "unit_ids":["..."], "valid":true}]}.'
                         ),
                     },
                 )

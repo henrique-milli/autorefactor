@@ -6,8 +6,14 @@ from pathlib import Path
 from xml.etree import ElementTree
 
 from autorefactor.analyzers.base import AnalyzerContext
+from autorefactor.domain import (
+    AnalysisGoal,
+    Finding,
+    Severity,
+    SuggestedAction,
+    content_hash,
+)
 from autorefactor.enrich.unit_match import units_covering_line
-from autorefactor.domain import AnalysisGoal, Finding, Severity, SuggestedAction, content_hash
 
 
 class JavaStaticAnalyzer:
@@ -16,20 +22,10 @@ class JavaStaticAnalyzer:
     name = "java_static"
 
     def available(self, ctx: AnalyzerContext) -> bool:
-        has_java = any(
-            (repo / "pom.xml").exists()
-            or (repo / "build.gradle").exists()
-            or (repo / "build.gradle.kts").exists()
-            or list(repo.glob("**/*.java"))[:1]
+        return shutil.which("pmd") is not None or any(
+            any(repo.rglob(name))
             for repo in ctx.repos
-        )
-        if not has_java:
-            return False
-        return (
-            shutil.which("pmd") is not None
-            or shutil.which("spotbugs") is not None
-            or any(repo.rglob("**/spotbugsXml.xml") for repo in ctx.repos)
-            or any(repo.rglob("**/pmd.xml") for repo in ctx.repos)
+            for name in ("pmd.xml", "spotbugsXml.xml")
         )
 
     def analyze(self, ctx: AnalyzerContext) -> list[Finding]:
@@ -42,9 +38,10 @@ class JavaStaticAnalyzer:
     def _run_pmd(self, ctx: AnalyzerContext) -> list[Finding]:
         flags: list[Finding] = []
         for repo in ctx.repos:
-            if not list(repo.rglob("*.java"))[:1]:
+            if not any(repo.rglob("*.java")):
                 continue
             out = ctx.config.resolve_cache_dir() / f"pmd-{repo.name}.xml"
+            out.unlink(missing_ok=True)
             cmd = [
                 "pmd",
                 "check",
@@ -58,11 +55,19 @@ class JavaStaticAnalyzer:
                 str(out),
             ]
             try:
-                subprocess.run(cmd, capture_output=True, text=True, check=False, timeout=300)
+                proc = subprocess.run(
+                    cmd, capture_output=True, text=True, check=False, timeout=300
+                )
             except (OSError, subprocess.TimeoutExpired) as exc:
                 ctx.note(self.name, "error", f"pmd: {exc}")
                 continue
-            if out.exists():
+            if proc.returncode not in (0, 4):
+                ctx.note(
+                    self.name,
+                    "error",
+                    proc.stderr[:250] or f"PMD exited {proc.returncode}",
+                )
+            elif out.exists():
                 flags.extend(self._parse_pmd_xml(ctx, out))
         return flags
 
@@ -98,14 +103,20 @@ class JavaStaticAnalyzer:
                 flags.append(
                     Finding(
                         id=content_hash(f"pmd:{rule}:{rel}:{line}:{text[:60]}"),
-                        goal=AnalysisGoal.STATIC, sensor='static',
+                        goal=AnalysisGoal.STATIC,
+                        sensor="static",
                         severity=Severity.MEDIUM,
                         title=f"PMD {rule}",
                         evidence=f"{rel}:{line} — {text}",
                         unit_ids=[u.id for u in matched],
                         action_hint=SuggestedAction.SPLIT,
                         score=0.5,
-                        metadata={"analyzer": "pmd", "rule": rule, "path": rel, "line": line},
+                        metadata={
+                            "analyzer": "pmd",
+                            "rule": rule,
+                            "path": rel,
+                            "line": line,
+                        },
                     )
                 )
         return flags
@@ -122,14 +133,21 @@ class JavaStaticAnalyzer:
             source = bug.find(".//SourceLine")
             if source is None:
                 continue
-            sourcepath = source.attrib.get("sourcepath") or source.attrib.get("classname") or ""
+            sourcepath = (
+                source.attrib.get("sourcepath") or source.attrib.get("classname") or ""
+            )
             line = int(source.attrib.get("start") or 0)
-            rel_candidates = [u for u in ctx.units if sourcepath.replace(".", "/") in u.path.replace("\\", "/")]
+            rel_candidates = [
+                u
+                for u in ctx.units
+                if sourcepath.replace(".", "/") in u.path.replace("\\", "/")
+            ]
             unit_ids = [u.id for u in rel_candidates[:3]]
             flags.append(
                 Finding(
                     id=content_hash(f"spotbugs:{typ}:{sourcepath}:{line}"),
-                    goal=AnalysisGoal.STATIC, sensor='static',
+                    goal=AnalysisGoal.STATIC,
+                    sensor="static",
                     severity=Severity.HIGH if rank <= 4 else Severity.MEDIUM,
                     title=f"SpotBugs {typ}",
                     evidence=f"{sourcepath}:{line}",

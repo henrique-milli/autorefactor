@@ -27,7 +27,7 @@ from autorefactor.plan.followups import attach_quality_followups
 from autorefactor.progress import ProgressCallback, noop_progress
 from autorefactor.providers import StubProvider, build_provider_from_config
 from autorefactor.providers.base import LLMProvider
-from autorefactor.queue import save_queue
+from autorefactor.queue import reconcile_queue, save_queue
 from autorefactor.report import estimate_metrics, generate_visuals, write_metrics_and_report
 from autorefactor.sensors.base import AnalysisContext
 from autorefactor.sensors.collapse import collapse_findings_by_unit_set
@@ -62,7 +62,7 @@ def run_analyze(
         raise RuntimeError(setup_hint(config) or MISSING_API_KEY_HINT)
 
     layout = layout_for(config.resolve_out_dir())
-    for sub in ("changesets", "report", "queue", "evidence", "agenda", "enrich"):
+    for sub in ("report", "queue", "evidence", "agenda", "enrich"):
         (layout.out_dir / sub).mkdir(parents=True, exist_ok=True)
 
     store = open_store(layout)
@@ -271,6 +271,7 @@ def run_analyze(
     )
     report("plan", 90, f"changesets={len(changesets)} confirmed={sum(1 for c in confirmed if c.valid)}")
 
+    reconcile_queue(config.workspace, layout.out_dir, changesets)
     enrich_pending = 0
     if chat_backend == "agent":
         # Always enqueue plan tasks; describe enrich only when mode=describe
@@ -323,7 +324,7 @@ def run_analyze(
         )
     if chat_backend == "agent":
         quality_warnings.append(
-            "chat_backend=agent: drain enrich_tasks via get_next_enrich_task before relying on briefs."
+            "Agent planning is pending. Use refactor to evaluate the findings."
         )
 
     runtime = config.runtime_summary()

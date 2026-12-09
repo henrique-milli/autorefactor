@@ -9,28 +9,9 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-from autorefactor.paths import SYNC_META_NAME, load_run_identity, load_sync_meta
+from autorefactor.paths import SYNC_META_NAME, load_run_identity, load_sync_meta, run_has_analyze_artifacts
 
 _EVAL_SNAPSHOT_NAME = ".ar_eval_snapshot.json"
-
-def _run_has_analyze_artifacts(out_dir: Path) -> bool:
-    """Compat wrapper for older environments missing `paths.run_has_analyze_artifacts`."""
-    try:
-        from autorefactor.paths import run_has_analyze_artifacts
-
-        return run_has_analyze_artifacts(out_dir)
-    except (ImportError, AttributeError):
-        out_dir = Path(out_dir)
-        markers = (
-            "analyze/units.json",
-            "index/units.json",
-            "manifest.json",
-            "report/metrics.json",
-            "queue/changesets.json",
-            "changesets/queue.json",
-        )
-        return any((out_dir / rel).is_file() for rel in markers)
-
 
 def workspace_content_fingerprint(workspace: Path) -> str:
     """Hash working-tree content using the same file selection as sync and extraction."""
@@ -85,36 +66,6 @@ def target_paths_fingerprint(workspace: Path, targets: list[Any]) -> str:
     return h.hexdigest()
 
 
-def confirm_apply_baselines(workspace: Path, targets: list[Any]) -> dict[str, str]:
-    """Snapshot workspace + target-path hashes at confirm time (post optional HITL writes)."""
-    return {
-        "confirm_workspace_fingerprint": workspace_content_fingerprint(workspace),
-        "confirm_target_fingerprint": target_paths_fingerprint(workspace, targets),
-    }
-
-
-def workspace_apply_changed(
-    workspace: Path,
-    *,
-    baseline_workspace_fp: str | None,
-    baseline_target_fp: str | None,
-    targets: list[Any],
-) -> bool:
-    """True when workspace or target paths differ from the post-confirm baseline."""
-    if not baseline_workspace_fp and not baseline_target_fp:
-        return True
-    current_ws = workspace_content_fingerprint(workspace)
-    if baseline_workspace_fp and current_ws != baseline_workspace_fp:
-        return True
-    if baseline_target_fp:
-        current_targets = target_paths_fingerprint(workspace, targets)
-        if current_targets != baseline_target_fp:
-            return True
-    if baseline_workspace_fp and current_ws == baseline_workspace_fp:
-        return False
-    return True
-
-
 def advance_run_fingerprint(out_dir: Path, workspace: Path) -> dict[str, Any]:
     """Re-anchor run identity fingerprint after intentional queue apply deltas."""
     out_dir = Path(out_dir)
@@ -134,95 +85,6 @@ def _queue_has_pending_apply(out_dir: Path) -> bool:
     return any(
         c.status in {ChangesetStatus.PENDING, ChangesetStatus.IN_PROGRESS} for c in items
     )
-
-
-def _queue_terminal_counts(out_dir: Path) -> tuple[int, int]:
-    from autorefactor.changesets.models import ChangesetStatus
-    from autorefactor.queue import load_queue
-
-    items = load_queue(out_dir)
-    done = skipped = 0
-    for c in items:
-        if c.status == ChangesetStatus.DONE:
-            done += 1
-        elif c.status == ChangesetStatus.SKIPPED:
-            skipped += 1
-    return done, skipped
-
-
-def _skip_orphan_doc_followups(items: list[Any]) -> tuple[list[Any], int]:
-    """Auto-skip document follow-ups whose structural parent was skipped."""
-    from autorefactor.changesets.models import Changeset, ChangesetStatus
-
-    by_id = {c.id: c for c in items if isinstance(c, Changeset)}
-    cascaded = 0
-    out: list[Any] = []
-    for c in items:
-        if not isinstance(c, Changeset):
-            out.append(c)
-            continue
-        metrics = c.metrics_delta or {}
-        if (
-            metrics.get("followup")
-            and (c.action or "").strip().lower() == "document"
-            and c.status == ChangesetStatus.PENDING
-        ):
-            parent_id = str(metrics.get("parent_changeset_id") or "")
-            parent = by_id.get(parent_id)
-            if parent is not None and parent.status == ChangesetStatus.SKIPPED:
-                note = "parent_skipped"
-                out.append(
-                    c.model_copy(
-                        update={
-                            "status": ChangesetStatus.SKIPPED,
-                            "notes": f"{c.notes}; {note}" if c.notes else note,
-                        }
-                    )
-                )
-                cascaded += 1
-                continue
-        out.append(c)
-    return out, cascaded
-
-
-def invalidate_queue_on_fingerprint_drift(out_dir: Path) -> dict[str, Any]:
-    """Reset done/skipped queue entries when workspace fingerprint drifted."""
-    from autorefactor.changesets.models import ChangesetStatus
-    from autorefactor.queue import load_queue, save_queue
-
-    out_path = Path(out_dir)
-    items = load_queue(out_path)
-    invalidated = 0
-    updated: list[Any] = []
-    for c in items:
-        if c.status in {ChangesetStatus.DONE, ChangesetStatus.SKIPPED} and not (
-            c.metrics_delta or {}
-        ).get("fingerprint_stale"):
-            metrics = dict(c.metrics_delta or {})
-            metrics["fingerprint_stale"] = True
-            metrics["prior_status"] = c.status.value
-            note = "fingerprint_stale:re-analyze required"
-            updated.append(
-                c.model_copy(
-                    update={
-                        "status": ChangesetStatus.PENDING,
-                        "notes": f"{c.notes}; {note}" if c.notes else note,
-                        "metrics_delta": metrics,
-                    }
-                )
-            )
-            invalidated += 1
-        else:
-            updated.append(c)
-    if invalidated:
-        updated, cascaded = _skip_orphan_doc_followups(updated)
-        save_queue(out_path, updated)
-        return {"invalidated": invalidated, "orphan_docs_skipped": cascaded}
-    updated, cascaded = _skip_orphan_doc_followups(updated)
-    if cascaded:
-        save_queue(out_path, updated)
-        return {"invalidated": 0, "orphan_docs_skipped": cascaded}
-    return {"invalidated": 0, "orphan_docs_skipped": 0}
 
 
 def re_analyze_cta(
@@ -292,7 +154,7 @@ def workspace_git_meta(workspace: Path) -> dict[str, Any]:
 def backfill_run_identity_fingerprint(out_dir: Path, workspace: Path) -> dict[str, Any] | None:
     """Persist content_fingerprint when analyze artifacts exist but identity lacks one."""
     out_dir = Path(out_dir)
-    if not out_dir.is_dir() or not _run_has_analyze_artifacts(out_dir):
+    if not out_dir.is_dir() or not run_has_analyze_artifacts(out_dir):
         return None
     identity = load_run_identity(out_dir)
     if identity.get("content_fingerprint"):
@@ -344,11 +206,8 @@ def freshness_payload(
         }
     ok = str(run_fp) == current
     reason = "ok" if ok else "content_changed"
-    stale_queue: dict[str, Any] = {"invalidated": 0, "orphan_docs_skipped": 0}
-    if not ok and reason == "content_changed":
-        stale_queue = invalidate_queue_on_fingerprint_drift(out_path)
     metrics_review_ok = bool(
-        not ok and _run_has_analyze_artifacts(out_path) and reason in {"content_changed", "missing_fingerprint"}
+        not ok and run_has_analyze_artifacts(out_path) and reason in {"content_changed", "missing_fingerprint"}
     )
     queue_drained = not _queue_has_pending_apply(out_path)
     apply_safe = ok
@@ -362,7 +221,6 @@ def freshness_payload(
         "apply_safe": apply_safe,
         "metrics_review_ok": metrics_review_ok,
         "re_analyze_cta": cta,
-        "stale_queue_invalidated": int(stale_queue.get("invalidated") or 0),
         "freshness": {
             "run_fingerprint": run_fp,
             "current_fingerprint": current,
@@ -370,7 +228,6 @@ def freshness_payload(
             "git": git,
             "apply_safe": apply_safe,
             "metrics_review_ok": metrics_review_ok,
-            "stale_queue_invalidated": int(stale_queue.get("invalidated") or 0),
         },
     }
 

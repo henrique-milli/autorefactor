@@ -30,7 +30,6 @@ def _patch_ws(monkeypatch: pytest.MonkeyPatch, ws: Path, out: Path) -> None:
     monkeypatch.setattr(mcp_tools, "resolve_workspace_info", lambda _w=None: info)
     monkeypatch.setattr(mcp_tools, "resolve_analyze_workspace", lambda _w=None: ws)
     monkeypatch.setattr(mcp_tools, "resolve_out_dir", lambda _ws, _o=None: out)
-    monkeypatch.setattr(mcp_tools, "_maybe_proxy", lambda *_a, **_k: None)
 
 
 def test_get_report_returns_stale_banner_without_allow(

@@ -614,13 +614,17 @@ class ChangesetStore:
                 return item
         return None
 
-    def mark(self, changeset_id: str, status: ChangesetStatus | str, notes: str = "") -> Changeset:
+    def mark(
+        self, changeset_id: str, status: ChangesetStatus | str, notes: str = "",
+        *, fingerprint: str | None = None,
+    ) -> Changeset:
         items = self.load()
         status_enum = ChangesetStatus(status) if isinstance(status, str) else status
         for idx, item in enumerate(items):
             if item.id == changeset_id:
                 updated = item.model_copy(
-                    update={"status": status_enum, "notes": notes or item.notes}
+                    update={"status": status_enum, "notes": notes or item.notes,
+                            "target_fingerprint": fingerprint or item.target_fingerprint}
                 )
                 items[idx] = updated
                 self.save(items)
@@ -628,11 +632,12 @@ class ChangesetStore:
         raise KeyError(f"changeset not found: {changeset_id}")
 
     @staticmethod
-    def _sort_pending_key(c: Changeset, cov_first: bool) -> tuple:
+    def _sort_pending_key(c: Changeset, cov_first: bool, prerequisites: set[str]) -> tuple:
         ui_approved = 1 if (c.user_decision or "").strip().lower() == "proceed" else 0
         return (
             -(1 if c.status == ChangesetStatus.IN_PROGRESS else 0),
             -ui_approved,  # UI-approved items drain before unreviewed HITL
+            c.action == "ensure_tests" and c.id not in prerequisites,
             prep_rank(c, coverage_first=cov_first),
             -int(bool(c.metrics_delta.get("cross_repo"))),
             -c.confidence,
@@ -657,7 +662,8 @@ class ChangesetStore:
             return NextChangesetResult(done=True)
         ids_done = {c.id for c in items if c.status == ChangesetStatus.DONE}
         cov_first = coverage_first_mode(items)
-        pending.sort(key=lambda c: self._sort_pending_key(c, cov_first))
+        prerequisites = {dep for item in pending for dep in item.depends_on}
+        pending.sort(key=lambda c: self._sort_pending_key(c, cov_first, prerequisites))
         review = None
         for chosen in pending:
             if not self._deps_satisfied(chosen, ids_done):

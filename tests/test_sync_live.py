@@ -24,7 +24,7 @@ def _http_json(url: str, *, timeout: float = 30.0) -> dict:
 
 def test_live_sync_uploads_marker_file(tmp_path: Path, monkeypatch) -> None:
     """Pack+POST via MCP proxy; verify marker appears on remote active workspace."""
-    from autorefactor.mcp.remote import proxy_tool, reset_proxy_state
+    from autorefactor.mcp.remote import ensure_remote_workspace, reset_proxy_state
 
     reset_proxy_state()
     monkeypatch.chdir(Path.home())
@@ -36,7 +36,7 @@ def test_live_sync_uploads_marker_file(tmp_path: Path, monkeypatch) -> None:
     (proj / "package.json").write_text('{"name":"sync-proof"}\n', encoding="utf-8")
     (proj / marker).write_text("sync-ok\n", encoding="utf-8")
 
-    result = proxy_tool("sync_workspace", {"path": str(proj)})
+    result = ensure_remote_workspace(path=str(proj), force=True)
     assert result.get("ok") is True, result
     assert result.get("remote_workspace") == "active"
     assert int(result.get("uploaded_bytes") or result.get("pack", {}).get("bytes") or 0) > 0

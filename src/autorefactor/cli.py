@@ -7,7 +7,8 @@ import typer
 from rich.console import Console
 
 from autorefactor import __version__
-from autorefactor.changesets import ChangesetStatus, ChangesetStore
+from autorefactor.changesets import ChangesetStatus
+from autorefactor.queue import queue_store
 from autorefactor.config import AutorefactorConfig
 from autorefactor.config_store import (
     get_setup_requirements,
@@ -253,7 +254,7 @@ def analyze_cmd(
         )
     console.print(f"Report: {out_resolved}/report/report.md")
     console.print(
-        f"Queue: {out_resolved}/queue/changesets.json (compat: {out_resolved}/changesets/queue.json)"
+        f"Queue: {out_resolved}/queue/changesets.json"
     )
 
 
@@ -282,7 +283,7 @@ def status_cmd(
     config = load_merged_config(workspace=workspace, out_dir=resolved)
     console.print(f"needs_setup={needs_setup(config)} describe_mode={config.resolved_describe_mode()}")
     console.print(f"out_dir={resolved}")
-    store = ChangesetStore(resolved / "changesets" / "queue.json")
+    store = queue_store(resolved)
     items = store.list()
     by_status: dict[str, int] = {}
     for item in items:
@@ -319,7 +320,7 @@ def changesets_list(
     ),
 ) -> None:
     resolved = resolve_out_dir(workspace, out)
-    store = ChangesetStore(resolved / "changesets" / "queue.json")
+    store = queue_store(resolved)
     for item in store.list():
         console.print(
             f"{item.id} [{item.status.value}] conf={item.confidence:.2f} {item.action} — {item.title}"
@@ -334,16 +335,10 @@ def changesets_next(
     ),
     min_confidence: Optional[float] = typer.Option(None, "--min-confidence"),
 ) -> None:
-    from autorefactor.queue import next_for_display
-
     resolved = resolve_out_dir(workspace, out)
     config = load_merged_config(workspace=workspace, out_dir=resolved)
     threshold = config.confidence_threshold if min_confidence is None else min_confidence
-    result = next_for_display(
-        resolved,
-        min_confidence=threshold,
-        display_limit=config.queue_display_limit,
-    )
+    result = queue_store(resolved).next_pending(min_confidence=threshold)
     if result.done:
         console.print("Queue empty.")
         return
@@ -366,7 +361,7 @@ def changesets_mark(
     notes: str = typer.Option("", "--notes"),
 ) -> None:
     resolved = resolve_out_dir(workspace, out)
-    updated = ChangesetStore(resolved / "changesets" / "queue.json").mark(
+    updated = queue_store(resolved).mark(
         changeset_id, ChangesetStatus(status), notes=notes
     )
     console.print(f"Marked {updated.id} → {updated.status.value}")

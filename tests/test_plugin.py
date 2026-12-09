@@ -6,7 +6,7 @@ from autorefactor.agenda import conflict_components
 from autorefactor.changesets import Changeset, ChangesetStatus, ChangesetStore
 from autorefactor.config_store import get_setup_requirements, load_toml, save_toml
 from autorefactor.domain import AnalysisGoal, Finding, Severity, SuggestedAction
-from autorefactor.mcp.server import dispatch
+from autorefactor.mcp.tools import tool_list_changesets
 from autorefactor.report.metrics import estimate_metrics
 
 
@@ -325,9 +325,9 @@ def test_report_md_leads_with_refactor_upside(tmp_path: Path) -> None:
 
 def test_mcp_dispatch_list_empty(tmp_path: Path) -> None:
     out = tmp_path / "out"
-    (out / "changesets").mkdir(parents=True)
-    ChangesetStore(out / "changesets" / "queue.json").save([])
-    result = dispatch("list_changesets", {"out": str(out)})
+    (out / "queue").mkdir(parents=True)
+    ChangesetStore(out / "queue" / "changesets.json").save([])
+    result = tool_list_changesets(out=str(out))
     assert result["changesets"] == []
 
 
@@ -402,6 +402,6 @@ def test_analyze_skip_llm_writes_queue(tmp_path: Path) -> None:
     )
     artifacts = run_analyze(config)
     assert artifacts.findings is not None
-    queue = out / "changesets" / "queue.json"
+    queue = out / "queue" / "changesets.json"
     assert queue.exists()
     assert (out / "report" / "report.md").exists()

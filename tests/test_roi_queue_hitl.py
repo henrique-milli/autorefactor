@@ -599,9 +599,9 @@ def test_estimated_empty_index_arms_ensure_tests_for_split_debt(tmp_path: Path) 
     assert coverage_first_mode(out) is True
 
 
-def test_batch_ensure_tests_prep_merges_multiple_items() -> None:
+def test_coverage_stays_scoped_to_its_own_change() -> None:
     from autorefactor.changesets.models import Changeset, ChangesetTarget
-    from autorefactor.plan.followups import _batch_ensure_tests_prep
+    from autorefactor.plan.followups import _collapse_duplicate_followups
 
     a = Changeset(
         id="et-a",
@@ -630,15 +630,10 @@ def test_batch_ensure_tests_prep_merges_multiple_items() -> None:
         confidence=0.99,
         depends_on=["et-a"],
     )
-    out = _batch_ensure_tests_prep([a, b, split])
+    out = _collapse_duplicate_followups([a, b, split])
     ensure = [c for c in out if c.action == "ensure_tests"]
-    assert len(ensure) == 1
-    assert ensure[0].metrics_delta.get("batched_ensure_tests_prep") is True
-    assert "characterization tests" in ensure[0].brief
-    assert "ask once" not in ensure[0].brief
-    assert len(ensure[0].targets) == 2
-    remapped = next(c for c in out if c.id == "split-1")
-    assert remapped.depends_on == [ensure[0].id]
+    assert {c.id for c in ensure} == {"et-a", "et-b"}
+    assert next(c for c in out if c.id == "split-1").depends_on == ["et-a"]
 
 
 def test_collapse_primary_ensure_tests_over_followup_sibling() -> None:
@@ -689,7 +684,9 @@ def test_collapse_primary_ensure_tests_over_followup_sibling() -> None:
         confidence=0.99,
         targets=[ChangesetTarget(repo="janus-bonus", path="src/main/java/com/example/PamClientException.java", unit_id=uid)],
     )
+    split.depends_on = [followup.id]
     out = _collapse_duplicate_followups([split, primary, followup])
+    assert next(c for c in out if c.id == split.id).depends_on == [primary.id]
     ensure = [c for c in out if c.action == "ensure_tests"]
     assert len(ensure) == 1
     assert ensure[0].id == "ensure-primary"
@@ -803,7 +800,7 @@ def test_draft_map_slop_emits_ensure_tests_for_caller_service() -> None:
     )
     ensure = next((c for c in out if c.action == "ensure_tests"), None)
     assert ensure is not None
-    assert "Do not expand Jacoco padding" in ensure.brief
+    assert "Avoid coverage padding" in ensure.brief
     paths = {(t.path or "").replace("\\", "/") for t in ensure.targets}
     assert any("src/main/" in p and "Test" not in p for p in paths)
     assert not any(p in {"", ".", "janus-bonus"} for p in paths)
@@ -1235,7 +1232,8 @@ def test_self_merge_and_uncovered_structural_require_hitl() -> None:
     assert reason != "blast_radius"
 
 
-def test_janus_bonus_shape_autorun_and_waiting(tmp_path: Path) -> None:
+def test_janus_bonus_shape_autorun_and_waiting(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setattr("autorefactor.mcp.tools.prep_check", lambda out: lambda item: False)
     from autorefactor.changesets.store import ChangesetStore, changeset_needs_hitl
     from autorefactor.mcp.tools import _queue_counts
 

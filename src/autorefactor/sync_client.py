@@ -6,7 +6,7 @@ import urllib.error
 import urllib.request
 from pathlib import Path
 
-from autorefactor.workspace_sync import extract_tar_gz_into, pack_workspace_tar_gz
+from autorefactor.workspace_sync import pack_workspace_tar_gz
 
 
 def sync_workspace_http(
@@ -52,35 +52,3 @@ def sync_workspace_http(
     result["uploaded_bytes"] = len(payload)
     result["pack"] = meta
     return result
-
-
-def pull_workspace_http(
-    dest: Path,
-    *,
-    url: str = "http://127.0.0.1:8765/v1/workspace/export",
-    paths: list[str] | None = None,
-    timeout: float = 600.0,
-) -> dict:
-    """Download the active workspace export and merge files into ``dest``."""
-    from urllib.parse import quote
-
-    endpoint = url
-    if paths:
-        endpoint = url + ("&" if "?" in url else "?") + "paths=" + quote(",".join(paths))
-    req = urllib.request.Request(endpoint, method="GET")
-    try:
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
-            data = resp.read()
-    except urllib.error.HTTPError as exc:
-        detail = exc.read().decode("utf-8", errors="replace")
-        raise RuntimeError(f"export failed HTTP {exc.code}: {detail[:500]}") from exc
-    if not data:
-        raise RuntimeError("export returned empty body")
-    written = extract_tar_gz_into(data, dest)
-    return {
-        "ok": True,
-        "root": str(dest.resolve()),
-        "pulled_paths": written,
-        "docs_pulled": len(written),
-        "downloaded_bytes": len(data),
-    }

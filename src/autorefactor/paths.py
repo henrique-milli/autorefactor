@@ -7,7 +7,6 @@ from pathlib import Path
 from typing import Any
 
 SYNC_META_NAME = ".autorefactor-sync.json"
-_EVAL_SNAPSHOT_NAME = ".ar_eval_snapshot.json"
 _GENERIC_WORKSPACE_NAMES = frozenset({"active", "workspace", "out", "app", "src"})
 
 
@@ -24,10 +23,6 @@ def safe_slug_part(name: str) -> str:
 def load_sync_meta(workspace: Path) -> dict[str, Any] | None:
     """Read ``.autorefactor-sync.json`` from a synced workspace root, if present."""
     path = Path(workspace).expanduser() / SYNC_META_NAME
-    if not path.is_file():
-        # Also check parent when cwd is nested under active
-        alt = Path(workspace).expanduser().resolve() / SYNC_META_NAME
-        path = alt if alt.is_file() else path
     if not path.is_file():
         return None
     try:
@@ -100,102 +95,6 @@ def default_run_dir(workspace: Path, *, create: bool = True) -> Path:
     return path
 
 
-def eval_episode_label(workspace: Path) -> str | None:
-    """Episode folder name when ``workspace`` is an eval subject (``eval/subjects/<ep>``)."""
-    resolved = Path(workspace).expanduser().resolve()
-    if (resolved / _EVAL_SNAPSHOT_NAME).is_file():
-        return resolved.name
-    parts = resolved.parts
-    if "eval" in parts and "subjects" in parts:
-        idx = parts.index("subjects")
-        if idx > 0 and parts[idx - 1] == "eval" and idx + 1 < len(parts):
-            return parts[idx + 1]
-    return None
-
-
-def _find_newest_episode_run_dir(episode_label: str) -> Path | None:
-    """Newest ``~/.autorefactor/runs/<episode>-*`` whose identity label matches."""
-    runs_root = autorefactor_home() / "runs"
-    if not runs_root.is_dir():
-        return None
-    want = safe_slug_part(episode_label)
-    candidates: list[tuple[float, Path]] = []
-    for run_dir in runs_root.iterdir():
-        if not run_dir.is_dir():
-            continue
-        ident = load_run_identity(run_dir)
-        label = safe_slug_part(str(ident.get("label") or ""))
-        if label != want and not run_dir.name.startswith(f"{want}-"):
-            continue
-        if label != want:
-            continue
-        try:
-            mtime = run_dir.stat().st_mtime
-        except OSError:
-            mtime = 0.0
-        candidates.append((mtime, run_dir))
-    if not candidates:
-        return None
-    candidates.sort(key=lambda t: t[0], reverse=True)
-    return candidates[0][1]
-
-
-def _run_label_matches(run_dir: Path, workspace: Path) -> bool:
-    want = run_identity_for_workspace(workspace)
-    ident = load_run_identity(run_dir)
-    # Labels are display names; distinct checkouts can share one.
-    run_key = ident.get("key") or ident.get("source") or ident.get("workspace")
-    return run_key == want["key"] or run_dir.name == want["slug"]
-
-
-def _run_has_populated_queue(run_dir: Path) -> bool:
-    """True when queue/changesets.json has at least one pending or done item."""
-    from autorefactor.changesets.models import ChangesetStatus
-
-    for rel in ("queue/changesets.json", "changesets/queue.json"):
-        path = run_dir / rel
-        if not path.is_file():
-            continue
-        try:
-            data = json.loads(path.read_text(encoding="utf-8"))
-        except (OSError, json.JSONDecodeError):
-            continue
-        items = data.get("changesets", []) if isinstance(data, dict) else data
-        if not isinstance(items, list):
-            continue
-        for raw in items:
-            if not isinstance(raw, dict):
-                continue
-            status = str(raw.get("status") or ChangesetStatus.PENDING.value).lower()
-            if status in {ChangesetStatus.PENDING.value, ChangesetStatus.DONE.value, ChangesetStatus.IN_PROGRESS.value}:
-                return True
-    return False
-
-
-def _find_best_run_dir(workspace: Path) -> Path | None:
-    """Newest run for this workspace label that already has a populated queue."""
-    runs_root = autorefactor_home() / "runs"
-    if not runs_root.is_dir():
-        return None
-    candidates: list[tuple[float, Path]] = []
-    for run_dir in runs_root.iterdir():
-        if not run_dir.is_dir():
-            continue
-        if not _run_label_matches(run_dir, workspace):
-            continue
-        if not _run_has_populated_queue(run_dir):
-            continue
-        try:
-            mtime = run_dir.stat().st_mtime
-        except OSError:
-            mtime = 0.0
-        candidates.append((mtime, run_dir))
-    if not candidates:
-        return None
-    candidates.sort(key=lambda t: t[0], reverse=True)
-    return candidates[0][1]
-
-
 def run_has_analyze_artifacts(out_dir: Path) -> bool:
     """True when a run directory looks like analyze completed (not an empty stub)."""
     out_dir = Path(out_dir)
@@ -205,38 +104,13 @@ def run_has_analyze_artifacts(out_dir: Path) -> bool:
         "manifest.json",
         "report/metrics.json",
         "queue/changesets.json",
-        "changesets/queue.json",
     )
     return any((out_dir / rel).is_file() for rel in markers)
 
 
 def resolve_out_dir(workspace: Path, out: Path | None) -> Path:
-    """Use explicit ``out`` when provided; otherwise default or eval-episode run dir."""
-    if out is not None:
-        return Path(out).expanduser()
-    episode = eval_episode_label(workspace)
-    if episode:
-        episode_run = _find_newest_episode_run_dir(episode)
-        if episode_run is not None:
-            default = default_run_dir(workspace, create=False)
-            default_label = ""
-            if default.is_dir():
-                default_label = safe_slug_part(
-                    str(load_run_identity(default).get("label") or "")
-                )
-            if safe_slug_part(episode) != default_label:
-                return episode_run
-    populated = _find_best_run_dir(workspace)
-    if populated is not None:
-        default = default_run_dir(workspace, create=False)
-        if not default.is_dir() or not _run_has_populated_queue(default):
-            return populated
-        try:
-            if populated.stat().st_mtime > default.stat().st_mtime:
-                return populated
-        except OSError:
-            return populated
-    return default_run_dir(workspace)
+    """Explicit output or the stable directory for this exact checkout."""
+    return Path(out).expanduser() if out is not None else default_run_dir(workspace)
 
 
 def write_run_identity(out_dir: Path, workspace: Path) -> dict[str, Any]:

@@ -6,19 +6,18 @@ from pathlib import Path
 
 def assert_queue_quality(out_dir: Path) -> None:
     queue_path = out_dir / "queue" / "changesets.json"
-    compat = out_dir / "changesets" / "queue.json"
     metrics_path = out_dir / "report" / "metrics.json"
     agenda_path = out_dir / "agenda" / "agenda.json"
     coverage_path = out_dir / "index" / "coverage.json"
     if not coverage_path.exists():
         coverage_path = out_dir / "enrich" / "coverage.json"
-    assert queue_path.exists() or compat.exists()
+    assert queue_path.exists()
+    assert not (out_dir / "changesets" / "queue.json").exists()
     assert metrics_path.exists()
     assert agenda_path.exists()
     assert coverage_path.exists()
 
-    path = queue_path if queue_path.exists() else compat
-    changesets = json.loads(path.read_text(encoding="utf-8")).get("changesets") or []
+    changesets = json.loads(queue_path.read_text(encoding="utf-8")).get("changesets") or []
     metrics = json.loads(metrics_path.read_text(encoding="utf-8"))
     empty = [c for c in changesets if not c.get("targets")]
     assert not empty

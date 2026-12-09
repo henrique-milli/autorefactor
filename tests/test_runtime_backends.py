@@ -19,7 +19,7 @@ from autorefactor.config_store import (
     setup_hint,
 )
 from autorefactor.enrich.embed import embedding_cache_key, embed_units
-from autorefactor.mcp.tools import tool_confirm_changeset, tool_get_agent_playbook, tool_get_next_changeset
+from autorefactor.mcp.tools import tool_get_agent_playbook
 from autorefactor.providers import StubProvider, build_embedder, build_provider_from_config
 from autorefactor.runtime_status import runtime_detect_payload, runtime_health_payload, status_html
 from autorefactor.paths import autorefactor_home
@@ -175,161 +175,11 @@ def test_embed_cache_invalidates_on_source_change(tmp_path: Path) -> None:
     assert store.get_embedding(key2, "m") is None
 
 
-def test_hitl_next_changeset_choices(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    from autorefactor.changesets.models import Changeset, ChangesetStatus, ChangesetTarget
-    from autorefactor.mcp import tools as T
-    from autorefactor.queue import save_queue
-
-    out = tmp_path / "out"
-    out.mkdir()
-    cs = Changeset(
-        id="c1",
-        title="Extract helper",
-        action="extract_shared",
-        brief="Duplicate score merge logic across twins",
-        rationale="r",
-        confidence=0.3,
-        targets=[ChangesetTarget(repo="r", path="a.py", symbol="merge", unit_id="u1")],
-        status=ChangesetStatus.PENDING,
-        metrics_delta={"needs_write_docs": True, "needs_coverage": True, "doc_gap_count": 1},
-    )
-    save_queue(out, [cs])
-    monkeypatch.setattr(T, "resolve_analyze_workspace", lambda _w=None: tmp_path)
-    monkeypatch.setattr(T, "resolve_out_dir", lambda _ws, _o=None: out)
-    monkeypatch.setattr(T, "_maybe_proxy", lambda *_a, **_k: None)
-    monkeypatch.setattr(
-        T,
-        "load_merged_config",
-        lambda **_k: _cfg(workspace=tmp_path, out_dir=out, confidence_threshold=0.6),
-    )
-    nxt = tool_get_next_changeset(out=str(out))
-    assert nxt["done"] is False
-    assert nxt["needs_confirmation"] is True
-    # Prep is separate queue items — no bolt-on write_docs / ensure_full_coverage.
-    assert nxt["optional_choices"] == []
-    assert any(d["id"] == "proceed" for d in nxt["decisions"])
-
-
-def test_hitl_document_prep_no_write_docs_optional(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    from autorefactor.changesets.models import Changeset, ChangesetStatus, ChangesetTarget
-    from autorefactor.mcp import tools as T
-    from autorefactor.queue import save_queue
-
-    out = tmp_path / "out"
-    out.mkdir()
-    cs = Changeset(
-        id="doc1",
-        title="Document gaps",
-        action="document",
-        brief="Missing docs",
-        rationale="r",
-        confidence=0.55,
-        targets=[ChangesetTarget(repo="r", path="a.py", unit_id="u1")],
-        status=ChangesetStatus.PENDING,
-        metrics_delta={"needs_write_docs": True, "followup": True, "doc_gap_count": 1},
-    )
-    save_queue(out, [cs])
-    monkeypatch.setattr(T, "resolve_analyze_workspace", lambda _w=None: tmp_path)
-    monkeypatch.setattr(T, "resolve_out_dir", lambda _ws, _o=None: out)
-    monkeypatch.setattr(T, "_maybe_proxy", lambda *_a, **_k: None)
-    monkeypatch.setattr(
-        T,
-        "load_merged_config",
-        lambda **_k: _cfg(
-            workspace=tmp_path,
-            out_dir=out,
-            confidence_threshold=0.6,
-            describe_mode="describe",
-        ),
-    )
-    nxt = tool_get_next_changeset(out=str(out))
-    assert nxt["optional_choices"] == []
-    proceed = next(d for d in nxt["decisions"] if d["id"] == "proceed")
-    assert "write in-source docs" in proceed["label"].lower()
-    assert "optional final review" in nxt["next_step"]
-
-
-def test_confirm_document_describe_auto_writes_docs(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    from autorefactor.changesets.models import Changeset, ChangesetStatus, ChangesetTarget
-    from autorefactor.mcp import tools as T
-    from autorefactor.queue import save_queue
-
-    out = tmp_path / "out"
-    out.mkdir()
-    cs = Changeset(
-        id="doc1",
-        title="Document gaps",
-        action="document",
-        brief="Missing docs",
-        rationale="r",
-        confidence=0.55,
-        targets=[ChangesetTarget(repo="r", path="a.py", unit_id="u1")],
-        status=ChangesetStatus.PENDING,
-        metrics_delta={"needs_write_docs": True, "followup": True},
-    )
-    save_queue(out, [cs])
-    monkeypatch.setattr(T, "resolve_analyze_workspace", lambda _w=None: tmp_path)
-    monkeypatch.setattr(T, "resolve_out_dir", lambda _ws, _o=None: out)
-    monkeypatch.setattr(T, "_maybe_proxy", lambda *_a, **_k: None)
-    monkeypatch.setattr(
-        T,
-        "load_merged_config",
-        lambda **_k: _cfg(
-            workspace=tmp_path,
-            out_dir=out,
-            confidence_threshold=0.6,
-            describe_mode="describe",
-        ),
-    )
-    called: list[str] = []
-
-    def fake_write(_ws, _out, _item):  # noqa: ANN001
-        called.append("write_docs")
-        return ["r/a.py"]
-
-    monkeypatch.setattr(T, "_hitl_write_docs", fake_write)
-    result = tool_confirm_changeset("doc1", decision="proceed", out=str(out))
-    assert result["ok"] is True
-    assert called == ["write_docs"]
-    assert result["docs_written"] == 1
-
-
-def test_confirm_changeset_skip(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    from autorefactor.changesets.models import Changeset, ChangesetStatus, ChangesetTarget
-    from autorefactor.mcp import tools as T
-    from autorefactor.queue import load_queue, save_queue
-
-    out = tmp_path / "out"
-    out.mkdir()
-    cs = Changeset(
-        id="c1",
-        title="t",
-        action="document",
-        brief="b",
-        rationale="r",
-        confidence=0.9,
-        targets=[ChangesetTarget(repo="r", path="a.py", unit_id="u1")],
-        status=ChangesetStatus.PENDING,
-    )
-    save_queue(out, [cs])
-    monkeypatch.setattr(T, "resolve_analyze_workspace", lambda _w=None: tmp_path)
-    monkeypatch.setattr(T, "resolve_out_dir", lambda _ws, _o=None: out)
-    monkeypatch.setattr(T, "_maybe_proxy", lambda *_a, **_k: None)
-    res = tool_confirm_changeset("c1", decision="skip", out=str(out))
-    assert res["ok"] is True
-    assert load_queue(out)[0].status == ChangesetStatus.SKIPPED
-
-
 def test_playbook_axes(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     from autorefactor.mcp import tools as T
 
     monkeypatch.setattr(T, "resolve_analyze_workspace", lambda _w=None: tmp_path)
     monkeypatch.setattr(T, "resolve_out_dir", lambda _ws, _o=None: tmp_path / "out")
-    monkeypatch.setattr(T, "_maybe_proxy", lambda *_a, **_k: None)
     monkeypatch.setattr(
         T,
         "load_merged_config",
@@ -356,10 +206,10 @@ def test_mcp_instructions_contain_workflow() -> None:
     text = format_mcp_instructions(guidance)
     assert "SETUP REQUIRED" in text
     assert "Missing API key" in text
-    assert "auto_proceed" in text
+    assert "refactor" in text
     assert "optional final review" in text
     assert "localhost:3000" in text
-    assert "needs_confirmation" in text
+    assert "pending review" in text
     assert len(text) <= 4000
 
 
@@ -371,9 +221,9 @@ def test_agent_chat_guidance_continues_through_enrich() -> None:
     )
     joined = " ".join(g["workflow"])
     assert "ASK" not in joined
-    assert "enrich" in joined.lower()
+    assert "plan or describe" in joined.lower()
     assert "ensure_tests" in joined
-    assert "auto_proceed=true" in joined
+    assert "outcome" in joined
     assert "autonomously" in joined
 
 
@@ -384,8 +234,8 @@ def test_describe_mode_guidance_mentions_generated_docs() -> None:
         _cfg(describe_mode="describe", api_key="k").apply_backend_defaults()
     )
     joined = " ".join(g["workflow"])
-    assert "describe_mode=describe" in joined
-    assert "generated" in joined.lower()
+    assert "describe" in joined
+    assert "result" in joined.lower()
 
 def test_health_payload_cloud() -> None:
     payload = runtime_health_payload(

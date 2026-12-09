@@ -47,10 +47,11 @@ CORE_SENSORS = (
     "sim.method,sim.class,sim.fingerprint,slop,placement,structure,"
     "complexity,coverage,test_quality,contract,cluster,wiring,supabase"
 )
-FULL_SENSORS = CORE_SENSORS + ",static.semgrep,static.ruff"
 STATIC_SENSOR_IDS = frozenset(
     {"static.semgrep", "static.ruff", "static.eslint", "static.java"}
 )
+
+FULL_SENSORS = ",".join([CORE_SENSORS, *sorted(STATIC_SENSOR_IDS)])
 
 # OpenAI API (chat + embeddings)
 OPENAI_BASE_URL = "https://api.openai.com/v1"
@@ -188,7 +189,6 @@ class AutorefactorConfig(BaseSettings):
     max_fingerprint_pairs: int = 80
     # Max findings per LLM planning brief (oversized conflict components are split)
     max_plan_component_size: int = 8
-    queue_display_limit: int = 20
     # sensors=auto|full or comma-separated sensor ids
     sensors: str = "auto"
     # Optional: full | light (also via AUTOREFACTOR_PROFILE)

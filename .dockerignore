@@ -6,3 +6,5 @@
 !src/**
 **/__pycache__/
 **/*.egg-info/
+!docker/
+!docker/eslint.config.cjs

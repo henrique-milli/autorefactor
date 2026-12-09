@@ -39,7 +39,6 @@ def _cs(
 
 
 def _patch_ws(monkeypatch: pytest.MonkeyPatch, ws: Path, out: Path) -> None:
-    monkeypatch.setattr(T, "_maybe_proxy", lambda *_a, **_k: None)
     monkeypatch.setattr(
         T,
         "resolve_workspace_info",
@@ -180,7 +179,7 @@ def test_sample_queue_waiting_deps_are_not_hitl(
     )
     save_queue(out, [prep, blocked])
     _patch_ws(monkeypatch, ws, out)
-    monkeypatch.setattr(T, "_prep_units_unresolved", lambda *_a, **_k: (False, []))
+    monkeypatch.setattr(T, "prep_check", lambda out: lambda item: False)
     sampled = tool_sample_queue(out=str(out), workspace=str(ws), hitl_limit=3)
     assert sampled["ok"] is True
     assert sampled["hitl_burden"]["pending_waiting"] == 1

@@ -4,14 +4,16 @@ from autorefactor.sensors.contract import ContractSensor
 from autorefactor.sensors.coverage import CoverageSensor
 from autorefactor.sensors.fingerprint import FingerprintCloneSensor
 from autorefactor.sensors.placement import PlacementSensor
-from autorefactor.sensors.similarity import ClassSimilaritySensor, MethodSimilaritySensor
-from autorefactor.sensors.slop import SlopSensor
-from autorefactor.sensors.static_adapters import (
-    EslintSensor,
-    JavaStaticSensor,
-    RuffSensor,
-    SemgrepSensor,
+from autorefactor.sensors.similarity import (
+    ClassSimilaritySensor,
+    MethodSimilaritySensor,
 )
+from autorefactor.sensors.slop import SlopSensor
+from autorefactor.sensors.static.eslint_sensor import EslintAnalyzer
+from autorefactor.sensors.static.java_sensor import JavaStaticAnalyzer
+from autorefactor.sensors.static.ruff_sensor import RuffAnalyzer
+from autorefactor.sensors.static.semgrep import SemgrepAnalyzer
+from autorefactor.sensors.static_adapters import StaticSensor
 from autorefactor.sensors.structure import StructureSensor
 from autorefactor.sensors.supabase import SupabaseSensor
 from autorefactor.sensors.test_quality import TestQualitySensor
@@ -33,10 +35,10 @@ def builtin_sensors():
         ClusterSensor(),
         WiringSensor(),
         SupabaseSensor(),
-        SemgrepSensor(),
-        RuffSensor(),
-        EslintSensor(),
-        JavaStaticSensor(),
+        static_semgrep(),
+        static_ruff(),
+        static_eslint(),
+        static_java(),
     ]
 
 
@@ -94,16 +96,16 @@ def supabase():
 
 
 def static_semgrep():
-    return SemgrepSensor()
+    return StaticSensor("static.semgrep", SemgrepAnalyzer())
 
 
 def static_ruff():
-    return RuffSensor()
+    return StaticSensor("static.ruff", RuffAnalyzer())
 
 
 def static_eslint():
-    return EslintSensor()
+    return StaticSensor("static.eslint", EslintAnalyzer())
 
 
 def static_java():
-    return JavaStaticSensor()
+    return StaticSensor("static.java", JavaStaticAnalyzer())

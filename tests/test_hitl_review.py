@@ -44,9 +44,6 @@ def _patch_common(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, out: Path) ->
         "load_merged_config",
         lambda **_k: type("C", (), {"confidence_threshold": 0.6})(),
     )
-    monkeypatch.setattr(mcp_tools, "_maybe_proxy", lambda *_a, **_k: None)
-    monkeypatch.setattr(mcp_tools, "_queue_fetch_baselines", lambda *_a, **_k: {})
-    monkeypatch.setattr(mcp_tools, "_verify_workspace_root", lambda _ws: tmp_path)
 
 
 def test_get_next_changeset_hitl_review_includes_snippets(
@@ -73,8 +70,7 @@ def test_get_next_changeset_hitl_review_includes_snippets(
     )
     _patch_common(monkeypatch, tmp_path, out)
 
-    nxt = mcp_tools.tool_get_next_changeset()
-    assert nxt["done"] is False
+    nxt = mcp_tools.tool_sample_queue()["hitl_sample"][0]
     assert nxt["needs_confirmation"] is True
     assert "hitl_review" in nxt
     review = nxt["hitl_review"]
@@ -82,7 +78,7 @@ def test_get_next_changeset_hitl_review_includes_snippets(
     assert "risky_merge" in review["targets"][0]["source_snippet"]
     # Prefer model rationale over markdown brief
     assert "exception mapping" in (review.get("rationale") or "").lower() or review.get("rationale")
-    assert nxt["changeset"]["targets"][0]["source_snippet"]
+    assert nxt["targets"][0]["source_snippet"]
     assert "```" in nxt["hitl_digest"]
     assert "choices" in review
     assert review["prompt"]
@@ -190,7 +186,7 @@ def test_hitl_preserves_long_snippets_and_multi_target_digest(
     )
     _patch_common(monkeypatch, tmp_path, out)
 
-    nxt = mcp_tools.tool_get_next_changeset()
+    nxt = mcp_tools.tool_sample_queue()["hitl_sample"][0]
     review = nxt["hitl_review"]
     assert review["targets"][0]["source_snippet"] == long_a
     assert "step_a_59()" in review["targets"][0]["source_snippet"]

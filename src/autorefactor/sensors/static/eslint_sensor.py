@@ -1,27 +1,28 @@
 from __future__ import annotations
 
 import json
+import os
 import shutil
 import subprocess
 from pathlib import Path
 
 from autorefactor.analyzers.base import AnalyzerContext
+from autorefactor.domain import (
+    AnalysisGoal,
+    Finding,
+    Severity,
+    SuggestedAction,
+    content_hash,
+)
 from autorefactor.enrich.unit_match import units_covering_line
-from autorefactor.domain import AnalysisGoal, Finding, Severity, SuggestedAction, content_hash
 
 
 class EslintAnalyzer:
     name = "eslint"
 
     def available(self, ctx: AnalyzerContext) -> bool:
-        if shutil.which("eslint") is None and not any(
+        return shutil.which("eslint") is not None or any(
             (repo / "node_modules" / ".bin" / "eslint").exists() for repo in ctx.repos
-        ):
-            return False
-        return any(
-            (repo / "package.json").exists()
-            or list(repo.glob("**/*.{ts,tsx,js,jsx}"))[:1]
-            for repo in ctx.repos
         )
 
     def _eslint_bin(self, repo: Path) -> str:
@@ -33,14 +34,21 @@ class EslintAnalyzer:
     def analyze(self, ctx: AnalyzerContext) -> list[Finding]:
         flags: list[Finding] = []
         for repo in ctx.repos:
-            if not (repo / "package.json").exists() and not list(repo.glob("*.ts")):
-                # Still try if JS/TS sources exist
-                if not any(repo.rglob("*.ts")) and not any(repo.rglob("*.tsx")) and not any(
-                    repo.rglob("*.js")
-                ):
-                    continue
-            eslint = self._eslint_bin(repo)
-            cmd = [eslint, ".", "-f", "json", "--no-error-on-unmatched-pattern"]
+            if not any(
+                path.suffix in {".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs"}
+                for path in repo.rglob("*")
+            ):
+                continue
+            cmd = [
+                self._eslint_bin(repo),
+                ".",
+                "-f",
+                "json",
+                "--no-error-on-unmatched-pattern",
+            ]
+            config = os.getenv("AUTOREFACTOR_ESLINT_CONFIG")
+            if config:
+                cmd.extend(["--config", config])
             try:
                 proc = subprocess.run(
                     cmd,
@@ -52,6 +60,13 @@ class EslintAnalyzer:
                 )
             except (OSError, subprocess.TimeoutExpired) as exc:
                 ctx.note(self.name, "error", str(exc))
+                continue
+            if proc.returncode not in (0, 1):
+                ctx.note(
+                    self.name,
+                    "error",
+                    proc.stderr[:250] or f"ESLint exited {proc.returncode}",
+                )
                 continue
             raw = proc.stdout.strip()
             if not raw:
@@ -65,19 +80,26 @@ class EslintAnalyzer:
             for file_entry in files:
                 filename = str(file_entry.get("filePath") or "")
                 try:
-                    rel = str(Path(filename).resolve().relative_to(ctx.workspace.resolve()))
+                    rel = str(
+                        Path(filename).resolve().relative_to(ctx.workspace.resolve())
+                    )
                 except ValueError:
                     rel = f"{repo.name}/{Path(filename).name}"
                 for msg in file_entry.get("messages") or []:
                     line = int(msg.get("line") or 0)
                     rule = msg.get("ruleId") or "eslint"
                     message = msg.get("message") or rule
-                    severity = Severity.HIGH if msg.get("severity") == 2 else Severity.MEDIUM
+                    severity = (
+                        Severity.HIGH if msg.get("severity") == 2 else Severity.MEDIUM
+                    )
                     matched = units_covering_line(ctx.units, rel, line)
                     flags.append(
                         Finding(
-                            id=content_hash(f"eslint:{rule}:{rel}:{line}:{message[:60]}"),
-                            goal=AnalysisGoal.STATIC, sensor='static',
+                            id=content_hash(
+                                f"eslint:{rule}:{rel}:{line}:{message[:60]}"
+                            ),
+                            goal=AnalysisGoal.STATIC,
+                            sensor="static",
                             severity=severity,
                             title=f"ESLint {rule}",
                             evidence=f"{rel}:{line} — {message}",

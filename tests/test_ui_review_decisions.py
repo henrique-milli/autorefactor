@@ -9,7 +9,6 @@ import pytest
 from autorefactor.changesets.models import Changeset, ChangesetStatus, ChangesetTarget
 from autorefactor.changesets.store import changeset_needs_hitl, set_user_decision
 from autorefactor.http import runs_api
-from autorefactor.mcp import tools as mcp_tools
 from autorefactor.queue import save_queue
 
 
@@ -96,30 +95,15 @@ def test_get_next_auto_proceeds_ui_approved(
     save_queue(out, [_hitl_cs(confidence=0.2)])
     set_user_decision(out, "hitl1", "proceed")
 
-    monkeypatch.setattr(mcp_tools, "resolve_analyze_workspace", lambda _w=None: tmp_path)
-    monkeypatch.setattr(mcp_tools, "resolve_out_dir", lambda _ws, _out=None: out)
-    monkeypatch.setattr(
-        mcp_tools,
-        "load_merged_config",
-        lambda **_k: type("C", (), {"confidence_threshold": 0.6})(),
-    )
-    monkeypatch.setattr(mcp_tools, "_maybe_proxy", lambda *_a, **_k: None)
-    monkeypatch.setattr(mcp_tools, "_queue_fetch_baselines", lambda *_a, **_k: {})
-    monkeypatch.setattr(mcp_tools, "_verify_workspace_root", lambda _ws: tmp_path)
-    monkeypatch.setattr(mcp_tools, "_queue_freshness_gate", lambda **_k: None)
-
-    nxt = mcp_tools.tool_get_next_changeset()
-    assert nxt["done"] is False
-    assert nxt["auto_proceed"] is True
-    assert nxt["needs_confirmation"] is False
-    assert nxt["user_decision"] == "proceed"
-    assert "UI already approved" in nxt["next_step"]
+    from autorefactor.mcp.workflow import _next_edit
+    nxt = _next_edit(tmp_path, out)
+    assert nxt["phase"] == "edit"
+    assert nxt["item_id"] == "hitl1"
 
 
 def test_get_next_approved_only_before_high_conf(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from autorefactor.mcp import tools as mcp_tools
 
     out = tmp_path / "out"
     out.mkdir()
@@ -146,22 +130,10 @@ def test_get_next_approved_only_before_high_conf(
     )
     save_queue(out, [high, approved])
 
-    monkeypatch.setattr(mcp_tools, "resolve_analyze_workspace", lambda _w=None: tmp_path)
-    monkeypatch.setattr(mcp_tools, "resolve_out_dir", lambda _ws, _out=None: out)
-    monkeypatch.setattr(
-        mcp_tools,
-        "load_merged_config",
-        lambda **_k: type("C", (), {"confidence_threshold": 0.6})(),
-    )
-    monkeypatch.setattr(mcp_tools, "_maybe_proxy", lambda *_a, **_k: None)
-    monkeypatch.setattr(mcp_tools, "_queue_fetch_baselines", lambda *_a, **_k: {})
-    monkeypatch.setattr(mcp_tools, "_verify_workspace_root", lambda _ws: tmp_path)
-    monkeypatch.setattr(mcp_tools, "_queue_freshness_gate", lambda **_k: None)
-
-    nxt = mcp_tools.tool_get_next_changeset()
-    assert nxt["done"] is False
-    assert nxt["changeset"]["id"] == "approved_low"
-    assert nxt["auto_proceed"] is True
+    from autorefactor.mcp.workflow import _next_edit
+    nxt = _next_edit(tmp_path, out)
+    assert nxt["phase"] == "edit"
+    assert nxt["item_id"] == "approved_low"
 
 
 def test_guidance_mentions_queue_ui_review() -> None:

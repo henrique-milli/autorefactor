@@ -6,8 +6,14 @@ import subprocess
 from pathlib import Path
 
 from autorefactor.analyzers.base import AnalyzerContext
+from autorefactor.domain import (
+    AnalysisGoal,
+    Finding,
+    Severity,
+    SuggestedAction,
+    content_hash,
+)
 from autorefactor.enrich.unit_match import units_covering_line
-from autorefactor.domain import AnalysisGoal, Finding, Severity, SuggestedAction, content_hash
 
 
 class RuffAnalyzer:
@@ -19,12 +25,13 @@ class RuffAnalyzer:
     def analyze(self, ctx: AnalyzerContext) -> list[Finding]:
         flags: list[Finding] = []
         for repo in ctx.repos:
-            py_files = list(repo.rglob("*.py"))
-            if not py_files:
+            if not any(repo.rglob("*.py")):
                 continue
             cmd = ["ruff", "check", "--output-format", "json", str(repo)]
             try:
-                proc = subprocess.run(cmd, capture_output=True, text=True, check=False, timeout=180)
+                proc = subprocess.run(
+                    cmd, capture_output=True, text=True, check=False, timeout=180
+                )
             except (OSError, subprocess.TimeoutExpired) as exc:
                 ctx.note(self.name, "error", str(exc))
                 continue
@@ -40,7 +47,9 @@ class RuffAnalyzer:
             for item in items:
                 filename = str(item.get("filename") or "")
                 try:
-                    rel = str(Path(filename).resolve().relative_to(ctx.workspace.resolve()))
+                    rel = str(
+                        Path(filename).resolve().relative_to(ctx.workspace.resolve())
+                    )
                 except ValueError:
                     rel = filename
                 loc = item.get("location") or {}
@@ -51,14 +60,20 @@ class RuffAnalyzer:
                 flags.append(
                     Finding(
                         id=content_hash(f"ruff:{code}:{rel}:{line}:{message[:60]}"),
-                        goal=AnalysisGoal.STATIC, sensor='static',
+                        goal=AnalysisGoal.STATIC,
+                        sensor="static",
                         severity=Severity.MEDIUM,
                         title=f"Ruff {code}",
                         evidence=f"{rel}:{line} — {message}",
                         unit_ids=[u.id for u in matched],
                         action_hint=SuggestedAction.SPLIT,
                         score=0.5,
-                        metadata={"analyzer": self.name, "code": code, "path": rel, "line": line},
+                        metadata={
+                            "analyzer": self.name,
+                            "code": code,
+                            "path": rel,
+                            "line": line,
+                        },
                     )
                 )
         return flags

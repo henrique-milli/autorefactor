@@ -185,11 +185,11 @@ def test_apply_safe_allows_queue_when_harness_snapshot_drifts(tmp_path: Path) ->
         encoding="utf-8",
     )
     (ws / ".ar_eval_snapshot.json").write_text("{}", encoding="utf-8")
-    blocked = _queue_freshness_gate(workspace=ws, out_dir=out, active_job=None)
+    blocked = _queue_freshness_gate(workspace=ws, out_dir=out)
     assert blocked is None
 
 
-def test_stale_fingerprint_invalidates_done_skipped_and_surfaces_cta(tmp_path: Path) -> None:
+def test_stale_fingerprint_preserves_done_skipped_and_surfaces_cta(tmp_path: Path) -> None:
     from autorefactor.changesets.models import ChangesetStatus
     from autorefactor.queue import load_queue, save_queue
 
@@ -234,14 +234,10 @@ def test_stale_fingerprint_invalidates_done_skipped_and_surfaces_cta(tmp_path: P
     assert stale["metrics_review_ok"] is True
     assert stale.get("re_analyze_cta")
     assert "Re-analyze" in stale["re_analyze_cta"]
-    assert stale.get("stale_queue_invalidated") == 2
-
-    items = load_queue(out)
-    assert all(c.status == ChangesetStatus.PENDING for c in items)
-    assert all((c.metrics_delta or {}).get("fingerprint_stale") for c in items)
+    assert [c.status for c in load_queue(out)] == [ChangesetStatus.DONE, ChangesetStatus.SKIPPED]
 
 
-def test_get_status_by_status_matches_post_invalidation_queue(
+def test_get_status_does_not_reopen_terminal_items(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     from autorefactor.changesets.models import ChangesetStatus
@@ -285,7 +281,6 @@ def test_get_status_by_status_matches_post_invalidation_queue(
     )
     (ws / "main.py").write_text("print(2)\n", encoding="utf-8")
 
-    monkeypatch.setattr(T, "_maybe_proxy", lambda *_a, **_k: None)
     monkeypatch.setattr(
         T,
         "resolve_workspace_info",
@@ -314,11 +309,9 @@ def test_get_status_by_status_matches_post_invalidation_queue(
 
     status = tool_get_status(workspace=str(ws), out=str(out))
     assert status["fresh"] is False
-    assert status["stale_queue_invalidated"] == 2
-    assert status["fingerprint_stale"] == 2
-    assert status["by_status"] == {"pending": 2}
-    assert status["queue_counts"]["pending"] == 2
-    assert status["queue_counts"]["done"] == 0
+    assert status["by_status"] == {"done": 1, "skipped": 1}
+    assert status["queue_counts"]["pending"] == 0
+    assert status["queue_counts"]["done"] == 1
 
 
 def test_apply_safe_false_when_stale_even_with_pending(tmp_path: Path) -> None:

@@ -19,40 +19,27 @@ def build_agent_guidance(config: AutorefactorConfig) -> dict[str, Any]:
     cfg = config.apply_backend_defaults()
     runtime = cfg.runtime_summary()
     workflow = [
-        "For refactoring requests, work autonomously through analysis, enrichment, edits and tests. "
-        "For analysis-only requests, report findings without editing.",
-        "Call analyze(path='/absolute/project', background=true) directly. Omit path for the current "
-        "project. Upload is automatic. Poll get_progress(job_id=...) until complete.",
-        "If setup fails, check get_setup_requirements on the engine and report the missing setting. "
-        f"Settings: {_UI_SETTINGS}.",
-        "Read get_report. For refactoring, drain pending get_next_enrich_task entries with "
-        "submit_enrich_result, then call get_next_changeset one at a time.",
-        "For auto_proceed=true, check the evidence and scope, confirm_changeset(decision=proceed), "
-        "apply the change locally, test it and mark_changeset done. Repeat immediately. "
-        "Mark unsafe or impossible work blocked with a reason and continue.",
-        "For ensure_tests, add focused characterization tests. Respect depends_on. "
-        "With describe_mode=describe, document can apply generated descriptions.",
-        "At needs_confirmation=true or loop=waiting, leave remaining decisions pending. "
-        "Run the project tests and summarize changes, results and blockers. Human review is optional "
-        f"and last. Link {_UI_HOME}/runs/<slug>/queue for Approve/Skip if review remains. "
-        "Only present hitl_review snippets and choices when the user requests review.",
+        "For edits call refactor(path='/absolute/project') and continue autonomously. "
+        "For analysis only use analyze, get_progress and get_report without editing.",
+        "Repeat refactor with the returned job_id. In analyzing wait briefly and poll. "
+        "For plan or describe, evaluate the evidence and pass item_id and result as instructed.",
+        "In edit, inspect the local targets and apply only obvious, in-scope improvements. "
+        "For ensure_tests write focused characterization tests. Run relevant tests. "
+        "Return item_id, outcome (done, blocked or skipped) and notes to refactor.",
+        "At finished, run the suite and report changes and blockers. Human review is optional "
+        f"and last. Link {_UI_HOME}/runs/<slug>/queue for Approve/Skip if decisions remain.",
     ]
     forbidden = [
-        "Do not ask for phase approvals or initiate a separate sync before analysis.",
-        "Do not auto-approve, skip or apply needs_confirmation items or unmet dependencies.",
-        "Do not apply optional choices without user direction.",
-        "Never put credentials in git_url.",
+        "Do not ask for phase approvals or perform a separate sync.",
+        "Do not edit pending review items or bypass dependencies.",
+        "Do not report done without applying and testing the change.",
     ]
     tools = {
-        "analyze": "Analyze the local project with automatic upload through stdio.",
-        "get_progress": "Poll the returned job_id.",
-        "get_status": "Check freshness, setup and pending work.",
+        "refactor": "Start or resume a run and return the next action.",
+        "analyze": "Start a read-only scan.",
+        "get_progress": "Poll a read-only scan.",
         "get_report": "Read evidence and the queue URL.",
-        "get_next_enrich_task": "Fetch pending description or planning work.",
-        "submit_enrich_result": "Submit a result for the task id.",
-        "get_next_changeset": "Ready automatic work first, optional review last.",
-        "confirm_changeset": "Proceed, skip or block the current item.",
-        "mark_changeset": "Record completion after local edits and verification.",
+        "sample_queue": "Inspect optional review items.",
     }
     hint = setup_hint(cfg)
     return {
@@ -118,7 +105,7 @@ def format_mcp_instructions(guidance: dict[str, Any] | None = None) -> str:
     lines.append("")
     lines.append(
         "Call get_agent_playbook when you need current chat/embed axes, setup requirements, "
-        "or enrich submit examples."
+        "or refactor result examples."
     )
     text = "\n".join(lines)
     if len(text) > _MAX_INSTRUCTIONS_CHARS:

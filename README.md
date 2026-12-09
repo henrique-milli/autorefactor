@@ -25,9 +25,11 @@ Repository folders stay whole, including their monorepo packages. A parent folde
 
 ## Run the analysis server
 
-The server image bundles Ruff, Semgrep, Node.js and ESLint. It defaults to host-agent planning
+The server image bundles Ruff, Semgrep, ESLint with a TypeScript parser, PMD, Node.js and Java. It defaults to host-agent planning
 with embeddings disabled, so you can start without provider keys. Semgrep fetches its default
-rules online. ESLint uses project configuration. Java analysis can import PMD and SpotBugs reports.
+rules online. The image uses a small ESLint ruleset independent of project dependencies.
+Unset `AUTOREFACTOR_ESLINT_CONFIG` to use project configuration with locally installed plugins.
+Java analysis also imports existing PMD and SpotBugs reports.
 
 ```bash
 docker build -t autorefactor .
@@ -71,14 +73,30 @@ Configure your editor's stdio MCP using the absolute path to this clone's virtua
 ```
 
 Ask the agent to “use autorefactor to find and apply obvious refactors, then run tests.”
-The agent calls `analyze` directly. The stdio client uploads the working tree automatically,
-including uncommitted changes. Pass `path` once for a different folder. Polling a job never
-uploads files. Later queue calls reuse the selected project and send edits for verification.
-Omit `AUTOREFACTOR_REMOTE_URL` to run in-process.
+The agent calls `refactor(path="/absolute/project")` once, then repeats `refactor` with
+the returned `job_id`. Each response tells it what to do next.
 
-The agent works through ready changes, including focused tests, without phase approvals.
-It leaves uncertain changes and unmet dependencies pending. Review them optionally in the
-queue UI after the agent reports results. An analysis-only request leaves source unchanged.
+| Phase | Agent action |
+| --- | --- |
+| `analyzing` | Poll with the job ID. |
+| `plan` or `describe` | Check the local evidence and return the requested JSON as `result` with `item_id`. |
+| `edit` | Apply a focused change locally, test it, and return `item_id`, `outcome` and `notes`. |
+| `finished` | Run the suite, summarize results and leave outstanding decisions for optional review. |
+
+The server checks for changes to the target files or tests before accepting `done`.
+Use `blocked` or `skipped` for work that cannot proceed. Only completed prerequisites
+unlock dependent changes. Independent work continues.
+
+The stdio client automatically uploads the working tree, including uncommitted changes.
+Polling and planning use the server snapshot. Edits stay in the local checkout and flow
+one way to the server for verification. Omit `AUTOREFACTOR_REMOTE_URL` to run in-process.
+
+Calling `refactor` again resumes a fresh queue, including items approved in the UI.
+Use `refresh=true` to rescan. For analysis only, use `analyze`, `get_progress` and `get_report`.
+
+**Upgrading** — Restart the stdio client and server together. The former sync, enrichment,
+confirmation and marking tools have been replaced by this loop. The CLI, UI and MCP server
+now share `queue/changesets.json`. Rescan any run that only has the older queue format.
 
 ## Providers
 

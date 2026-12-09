@@ -87,7 +87,7 @@ def test_resolve_out_dir_prefers_eval_episode_run(tmp_path: Path, monkeypatch) -
     assert resolved != auto_run
 
 
-def test_resolve_out_dir_prefers_populated_run(tmp_path: Path, monkeypatch) -> None:
+def test_resolve_out_dir_ignores_noncanonical_populated_run(tmp_path: Path, monkeypatch) -> None:
     from autorefactor.changesets.models import ChangesetStatus
     from autorefactor.paths import SYNC_META_NAME, write_run_identity
 
@@ -139,33 +139,7 @@ def test_resolve_out_dir_prefers_populated_run(tmp_path: Path, monkeypatch) -> N
     )
 
     resolved = resolve_out_dir(ws, None)
-    assert resolved == populated_run
-
-
-def test_run_label_does_not_match_generic_ar_eval_source(tmp_path: Path, monkeypatch) -> None:
-    from autorefactor.paths import SYNC_META_NAME, _run_label_matches, write_run_identity
-
-    home = tmp_path / "home"
-    home.mkdir()
-    monkeypatch.setenv("HOME", str(home))
-
-    retest = tmp_path / "active"
-    retest.mkdir()
-    (retest / SYNC_META_NAME).write_text(
-        json.dumps({"label": "loop-retest-janus-bonus", "source": "ar_eval", "kind": "sync"}),
-        encoding="utf-8",
-    )
-    runs = home / ".autorefactor" / "runs"
-    old = runs / "janus-bonus-3ad6a7ba55"
-    old.mkdir(parents=True)
-    (old / "run_identity.json").write_text(
-        json.dumps({"label": "janus-bonus", "source": "ar_eval", "slug": old.name}),
-        encoding="utf-8",
-    )
-    assert _run_label_matches(old, retest) is False
-    write_run_identity(old, retest)
-    # After rewriting identity to the retest workspace, labels match.
-    assert _run_label_matches(old, retest) is True
+    assert resolved == default_run_dir(ws)
 
 
 def test_same_label_does_not_reuse_another_checkout(tmp_path: Path, monkeypatch) -> None:
@@ -181,11 +155,3 @@ def test_same_label_does_not_reuse_another_checkout(tmp_path: Path, monkeypatch)
     (old / "queue").mkdir()
     (old / "queue/changesets.json").write_text('{"changesets": [{"status": "pending"}]}')
     assert resolve_out_dir(second, None) == default_run_dir(second)
-
-
-def test_legacy_list_queue_is_readable(tmp_path: Path) -> None:
-    from autorefactor.paths import _run_has_populated_queue
-
-    (tmp_path / "queue").mkdir()
-    (tmp_path / "queue/changesets.json").write_text('[{"status": "pending"}]')
-    assert _run_has_populated_queue(tmp_path)

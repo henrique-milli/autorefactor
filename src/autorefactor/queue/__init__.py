@@ -1,61 +1,45 @@
-"""Changeset queue helpers — display limit never drops persisted work."""
-
-from __future__ import annotations
+"""The CLI, MCP server and report UI share a single queue per run."""
 
 from pathlib import Path
 
-from autorefactor.changesets.models import Changeset, NextChangesetResult
+from autorefactor.changesets.models import Changeset, ChangesetStatus
 from autorefactor.changesets.store import ChangesetStore
 
 
+def queue_store(out_dir: Path) -> ChangesetStore:
+    return ChangesetStore(out_dir / "queue" / "changesets.json")
+
+
 def save_queue(out_dir: Path, changesets: list[Changeset]) -> Path:
-    """Write v2 queue path and compat copy under changesets/queue.json."""
-    v2 = out_dir / "queue" / "changesets.json"
-    compat = out_dir / "changesets" / "queue.json"
-    ChangesetStore(v2).save(changesets)
-    ChangesetStore(compat).save(changesets)
-    return v2
+    store = queue_store(out_dir)
+    store.save(changesets)
+    return store.path
 
 
 def load_queue(out_dir: Path) -> list[Changeset]:
-    v2 = out_dir / "queue" / "changesets.json"
-    compat = out_dir / "changesets" / "queue.json"
-    if v2.exists():
-        return ChangesetStore(v2).load()
-    return ChangesetStore(compat).load()
+    return queue_store(out_dir).load()
 
 
-def next_for_display(
-    out_dir: Path,
-    *,
-    min_confidence: float = 0.0,
-    display_limit: int | None = None,
-) -> NextChangesetResult:
-    """Return next pending changeset. ``display_limit`` only affects scanning order window."""
-    store_path = out_dir / "queue" / "changesets.json"
-    if not store_path.exists():
-        store_path = out_dir / "changesets" / "queue.json"
-    store = ChangesetStore(store_path)
-    items = store.load()
-    if display_limit is not None and display_limit > 0:
-        # Only consider the top-N by confidence among pending for "next" UX
-        from autorefactor.changesets.models import ChangesetStatus
+def reconcile_queue(
+    workspace: Path, out_dir: Path, changesets: list[Changeset]
+) -> None:
+    """Keep terminal decisions only for identical proposals with unchanged targets."""
+    from autorefactor.freshness import target_paths_fingerprint
 
-        pending = [
-            c
-            for c in items
-            if c.status in {ChangesetStatus.PENDING, ChangesetStatus.IN_PROGRESS}
-        ]
-        pending.sort(key=lambda c: -c.confidence)
-        window_ids = {c.id for c in pending[:display_limit]}
-        # Limit the in-memory view without rewriting the queue
-        filtered = [c for c in items if c.id in window_ids or c.status not in {
-            ChangesetStatus.PENDING, ChangesetStatus.IN_PROGRESS
-        }]
-        # Use in-memory next without rewriting disk
-        class _View(ChangesetStore):
-            def load(self_inner):  # noqa: N805
-                return filtered
-
-        return _View(store_path).next_pending(min_confidence=min_confidence)
-    return store.next_pending(min_confidence=min_confidence)
+    previous = {c.id: c for c in load_queue(out_dir)}
+    for item in changesets:
+        old = previous.get(item.id)
+        # Test work depends on the state of files outside the production targets.
+        if not item.targets or item.action == "ensure_tests":
+            continue
+        item.target_fingerprint = target_paths_fingerprint(workspace, item.targets)
+        if (
+            old
+            and old.status in {ChangesetStatus.DONE, ChangesetStatus.SKIPPED}
+            and old.action == item.action
+            and old.targets == item.targets
+            and old.evidence_refs == item.evidence_refs
+            and old.target_fingerprint == item.target_fingerprint
+        ):
+            item.status, item.notes = old.status, old.notes
+            item.user_decision = old.user_decision

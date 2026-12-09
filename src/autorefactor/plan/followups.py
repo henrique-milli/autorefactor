@@ -443,8 +443,8 @@ def _ensure_tests_rationale_for_units(
     names = ", ".join(_ensure_tests_unit_names(units))
     out = (
         f"{len(units)} production target(s) need characterization coverage "
-        f"for {names} (below {threshold:.0f}%). "
-        "Do not expand Jacoco padding / symbol-exists-only tests."
+        f"for {names} (target {threshold:.0f}%). "
+        "Avoid coverage padding and symbol-existence checks."
     )
     if remapped_from_padding:
         out += " Remapped from coverage-padding test target to production units."
@@ -464,41 +464,17 @@ def _ensure_tests_brief(
         f"- `{u.repo}/{u.path}` :: `{u.qualified_name}` ({u.kind.value})"
         for u in units
     )
-    matrix_note = ""
     if integration_wiring:
-        matrix_note = (
-            "\n**Integration brief:** characterize the wired handler with "
-            "`@EmbeddedKafka` or Testcontainers — document-only prep does not "
-            "substitute for Kafka consumer coverage.\n"
-        )
-    elif coverage_index_empty or any(
-        _HANDLER_REGULATOR.search(u.qualified_name) for u in units
-    ):
-        matrix_note = (
-            "\n**Message-matrix brief:** characterize handler/regulator branches and "
-            "distinct return constants (e.g. RegulatorMessage variants) before structural splits.\n"
-        )
-    index_note = ""
-    if coverage_index_empty:
-        if coverage_estimated:
-            index_note = (
-                "\n**Estimated-only coverage** — Jacoco index empty; prep from production "
-                "targets and agent friction debt, not padding suites.\n"
-            )
-        else:
-            index_note = (
-                "\n**Jacoco index empty** — prep from production targets and agent friction debt, "
-                "not padding suites.\n"
-            )
+        focus = "Exercise the wired handler with @EmbeddedKafka or Testcontainers."
+    elif coverage_index_empty or coverage_estimated:
+        focus = "Coverage is unmeasured. Check existing tests and cover the behavior at risk."
+    else:
+        focus = f"Check measured production coverage against the {threshold:.0f}% target."
     return (
-        f"## {title}\n\n"
-        f"Action: `ensure_tests`\n"
-        f"Write or expand characterization tests for the listed targets until "
-        f"Jacoco-relevant behavior is covered (threshold {threshold:.0f}%). "
-        f"A test class existing is not enough — raise measured coverage on the production units.\n\n"
-        "**Do not expand Jacoco padding / symbol-exists-only tests.**"
-        f"{index_note}{matrix_note}\n\n"
-        f"### Resolved targets\n{target_lines or '(no production units resolved)'}\n\n"
+        f"## {title}\n\n{focus}\n"
+        "Add focused characterization tests for observable outcomes and run them before editing production code. "
+        "Avoid coverage padding and symbol-existence checks.\n\n"
+        f"### Resolved targets\n{target_lines or '(no production units resolved)'}\n"
     )
 
 
@@ -753,6 +729,8 @@ def _make_followup(
 def _followup_dedupe_key(cs: Changeset) -> tuple[str, str, tuple[str, ...]]:
     action = (cs.action or "").strip().lower()
     unit_ids = tuple(sorted(t.unit_id for t in cs.targets if t.unit_id))
+    if not unit_ids:
+        unit_ids = tuple(sorted(f"{t.repo}/{t.path}:{t.symbol}" for t in cs.targets))
     if action == "ensure_tests" and unit_ids:
         # Collapse primary vs follow-up ensure_tests that share unit_ids.
         return (action, "", unit_ids)
@@ -873,86 +851,27 @@ def _strip_repo_root_doc_duplicates(changesets: list[Changeset]) -> list[Changes
 
 
 def _collapse_duplicate_followups(changesets: list[Changeset]) -> list[Changeset]:
-    """Drop duplicate prep items; primary ensure_tests wins over follow-up siblings."""
-    ensure_all = [
-        c for c in changesets if (c.action or "").strip().lower() == "ensure_tests"
-    ]
-    followups = [c for c in changesets if c.metrics_delta.get("followup")]
-    if len(ensure_all) >= 2:
-        rest = [
-            c
-            for c in changesets
-            if (c.action or "").strip().lower() != "ensure_tests"
-        ]
-        by_key: dict[tuple[str, str, tuple[str, ...]], list[Changeset]] = {}
-        for cs in ensure_all:
-            by_key.setdefault(_followup_dedupe_key(cs), []).append(cs)
-        kept: list[Changeset] = []
-        dropped_ids: set[str] = set()
-        for group in by_key.values():
-            if len(group) == 1:
-                kept.append(group[0])
-                continue
-            best = max(
-                group,
-                key=lambda c: (
-                    0 if c.metrics_delta.get("followup") else 1,
-                    _changeset_scope_score(c),
-                    c.confidence,
-                ),
-            )
-            kept.append(best)
-            for cs in group:
-                if cs.id != best.id:
-                    dropped_ids.add(cs.id)
-        if dropped_ids:
-            def _scrub_deps(cs: Changeset) -> Changeset:
-                deps = [d for d in (cs.depends_on or []) if d not in dropped_ids]
-                if deps == (cs.depends_on or []):
-                    return cs
-                return cs.model_copy(update={"depends_on": deps})
-
-            rest = [_scrub_deps(c) for c in rest]
-        changesets = rest + kept
-        followups = [c for c in changesets if c.metrics_delta.get("followup")]
-
-    if len(followups) < 2:
-        return _strip_repo_root_doc_duplicates(changesets)
-
-    rest = [c for c in changesets if not c.metrics_delta.get("followup")]
-    by_key: dict[tuple[str, str, tuple[str, ...]], list[Changeset]] = {}
-    for cs in followups:
-        by_key.setdefault(_followup_dedupe_key(cs), []).append(cs)
-
-    kept: list[Changeset] = []
-    dropped_ids: set[str] = set()
-    for group in by_key.values():
-        if len(group) == 1:
-            kept.append(group[0])
+    """Keep the best scoped task and redirect every dependency to its survivor."""
+    groups = {}
+    kept = []
+    for item in changesets:
+        if item.action != "ensure_tests" and not item.metrics_delta.get("followup"):
+            kept.append(item)
             continue
-        best = max(
-            group,
-            key=lambda c: (
-                0 if c.metrics_delta.get("followup") else 1,
-                _changeset_scope_score(c),
-                c.confidence,
-            ),
-        )
+        groups.setdefault(_followup_dedupe_key(item), []).append(item)
+
+    replacements = {}
+    for group in groups.values():
+        best = max(group, key=lambda c: (
+            not c.metrics_delta.get("followup"), _changeset_scope_score(c), c.confidence,
+        ))
         kept.append(best)
-        for cs in group:
-            if cs.id != best.id:
-                dropped_ids.add(cs.id)
-
-    if dropped_ids:
-        def _scrub_deps(cs: Changeset) -> Changeset:
-            deps = [d for d in (cs.depends_on or []) if d not in dropped_ids]
-            if deps == (cs.depends_on or []):
-                return cs
-            return cs.model_copy(update={"depends_on": deps})
-
-        rest = [_scrub_deps(c) for c in rest]
-
-    return _strip_repo_root_doc_duplicates(rest + kept)
+        replacements.update({c.id: best.id for c in group})
+    for item in kept:
+        deps = dict.fromkeys(replacements.get(d, d) for d in item.depends_on)
+        deps.pop(item.id, None)
+        item.depends_on = list(deps)
+    return _strip_repo_root_doc_duplicates(kept)
 
 
 def _folded_parent_ids(changesets: list[Changeset]) -> set[str]:
@@ -1024,85 +943,6 @@ def _batch_document_followup(group: list[Changeset]) -> Changeset:
         evidence_refs=evidence,
         metrics_delta=metrics,
     )
-
-
-def _batch_ensure_tests_prep(changesets: list[Changeset]) -> list[Changeset]:
-    """Merge overlapping coverage work and remap structural dependencies."""
-    ensure_all = [
-        c for c in changesets if (c.action or "").strip().lower() == "ensure_tests"
-    ]
-    if len(ensure_all) <= 1:
-        return changesets
-    old_ids = {c.id for c in ensure_all}
-    seen_units: dict[str, ChangesetTarget] = {}
-    evidence: list[str] = []
-    for cs in ensure_all:
-        for ref in cs.evidence_refs or []:
-            if ref not in evidence:
-                evidence.append(ref)
-        for t in cs.targets or []:
-            key = t.unit_id or f"{t.repo}:{t.path}:{t.symbol}"
-            if key not in seen_units:
-                seen_units[key] = t
-    targets = list(seen_units.values())
-    n_sources = len(ensure_all)
-    title = f"Raise test coverage before structural refactors ({len(targets)} unit(s))"
-    rationale = f"Cover shared behavior once across {n_sources} related test tasks."
-    conf = max(float(c.confidence) for c in ensure_all)
-    metrics = {
-        "estimated_loc_removed": 0,
-        "loc_under_review": sum(
-            int((cs.metrics_delta or {}).get("loc_under_review") or 0) for cs in ensure_all
-        ),
-        "goal": "ensure_tests",
-        "batched_ensure_tests_prep": True,
-        "batched_from": sorted(old_ids),
-        "batched_count": n_sources,
-    }
-    brief = (
-        f"## {title}\n\n"
-        f"Action: `ensure_tests`\nConfidence: {conf:.2f}\n"
-        "Add focused characterization tests for behavior affected by the proposed changes.\n\n"
-        f"{rationale}\n\n### Targets\n"
-        + "\n".join(
-            f"- `{t.repo}/{t.path}` :: `{t.symbol}`" for t in targets[:40]
-        )
-        + (f"\n- … and {len(targets) - 40} more" if len(targets) > 40 else "")
-    )
-    unit_key = ",".join(sorted(seen_units.keys()))
-    batched = Changeset(
-        id=content_hash(f"cs:prep:ensure_tests:batch:{unit_key}")[:16],
-        title=title,
-        action="ensure_tests",
-        brief=brief,
-        rationale=rationale,
-        confidence=conf,
-        targets=targets,
-        parallel_group="g-ensure-tests-prep",
-        evidence_refs=evidence,
-        metrics_delta=metrics,
-    )
-
-    def _remap_deps(cs: Changeset) -> Changeset:
-        deps = list(cs.depends_on or [])
-        if not deps:
-            return cs
-        remapped: list[str] = []
-        saw_batched = False
-        for dep in deps:
-            if dep in old_ids:
-                if batched.id not in remapped:
-                    remapped.append(batched.id)
-                saw_batched = True
-            else:
-                remapped.append(dep)
-        if not saw_batched and remapped == deps:
-            return cs
-        return cs.model_copy(update={"depends_on": remapped})
-
-    rest = [c for c in changesets if c.id not in old_ids]
-    rest = [_remap_deps(c) for c in rest]
-    return rest + [batched]
 
 
 def _consolidate_document_followups(changesets: list[Changeset]) -> list[Changeset]:
@@ -1230,13 +1070,15 @@ def attach_quality_followups(
     )
     changesets = _remap_wiring_primary_targets(changesets, units)
 
-    primary_ensure_unit_ids: set[str] = set()
+    primary_tests: dict[str, str] = {}
     for cs in changesets:
         if (cs.action or "").strip().lower() != "ensure_tests":
             continue
         if (cs.metrics_delta or {}).get("followup"):
             continue
-        primary_ensure_unit_ids.update(t.unit_id for t in cs.targets if t.unit_id)
+        for target in cs.targets:
+            if target.unit_id:
+                primary_tests.setdefault(target.unit_id, cs.id)
 
     units_by_id = {u.id: u for u in units}
     production_by_repo = index_production_units_by_repo(units)
@@ -1299,8 +1141,8 @@ def attach_quality_followups(
         if index_empty and not _is_draft_map_parent(cs) and not coverage_pressure:
             if action_l not in {"split", "extract_shared", "move"}:
                 cov_units = []
-        if primary_ensure_unit_ids:
-            cov_units = [u for u in cov_units if u.id not in primary_ensure_unit_ids]
+        shared_tests = [primary_tests[u.id] for u in cov_units if u.id in primary_tests]
+        cov_units = [u for u in cov_units if u.id not in primary_tests]
 
         wiring_kind = str((cs.metrics_delta or {}).get("kind") or "")
         wiring_units = (
@@ -1329,13 +1171,15 @@ def attach_quality_followups(
                 metrics["needs_coverage"] = True
 
         depends = list(cs.depends_on or [])
-        ensure_cs: Changeset | None = None
+        structural = cs.action in {"split", "move", "extract_shared", "delete_duplicate", "merge"}
+        if structural:
+            depends.extend(d for d in shared_tests if d not in depends)
 
         parent_kind = str((cs.metrics_delta or {}).get("kind") or "")
         # Don't duplicate if this CS is already document/ensure_tests
         skip_doc_followup = (
             coverage_first_mode(out + followups)
-            or bool(primary_ensure_unit_ids)
+            or bool(primary_tests)
             or bool(ensure_units and cs.action not in {"ensure_tests"})
             or parent_kind in _SLOP_PARENT_KINDS
         )
@@ -1374,12 +1218,8 @@ def attach_quality_followups(
                 )
             else:
                 ensure_title = f"Ensure tests before/with: {cs.title}"
-                ensure_rationale = (
-                    f"{len(ensure_units)} production target(s) need characterization coverage "
-                    f"(below {coverage_threshold:.0f}% or draft-map caller branch). "
-                    "Write or expand real tests until Jacoco-relevant behavior is covered — "
-                    "a test file existing is not enough. "
-                    "Do not expand Jacoco padding / symbol-exists-only tests."
+                ensure_rationale = _ensure_tests_rationale_for_units(
+                    ensure_units, threshold=coverage_threshold
                 )
             ensure_cs = _make_followup(
                 parent=cs,
@@ -1406,7 +1246,7 @@ def attach_quality_followups(
                 }
             )
             followups.append(ensure_cs)
-            if cs.action == "split":
+            if structural:
                 depends.append(ensure_cs.id)
 
         out.append(
@@ -1420,7 +1260,6 @@ def attach_quality_followups(
 
     combined = out + followups
     combined = _collapse_duplicate_followups(combined)
-    combined = _batch_ensure_tests_prep(combined)
     combined = _consolidate_document_followups(combined)
     combined = _wire_structural_wiring_deps(combined)
     cov_first = coverage_first_mode(combined)

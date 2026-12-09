@@ -91,13 +91,9 @@ def _read_json(path: Path) -> Any | None:
 
 
 def _changeset_count(out_dir: Path) -> int:
-    for rel in ("queue/changesets.json", "changesets/queue.json"):
-        data = _read_json(out_dir / rel)
-        if isinstance(data, list):
-            return len(data)
-        if isinstance(data, dict) and isinstance(data.get("changesets"), list):
-            return len(data["changesets"])
-    return 0
+    data = _read_json(out_dir / "queue" / "changesets.json")
+    rows = data.get("changesets") if isinstance(data, dict) else data
+    return len(rows) if isinstance(rows, list) else 0
 
 
 def _run_matches_active(out_dir: Path, identity: dict[str, Any], active_ws: Path) -> bool:
@@ -323,16 +319,9 @@ def load_changesets(slug: str) -> list[Any] | None:
     out_dir = resolve_run_dir(slug)
     if out_dir is None:
         return None
-    rows: list[Any] | None = None
-    for rel in ("queue/changesets.json", "changesets/queue.json"):
-        data = _read_json(out_dir / rel)
-        if isinstance(data, list):
-            rows = data
-            break
-        if isinstance(data, dict) and isinstance(data.get("changesets"), list):
-            rows = data["changesets"]
-            break
-    if rows is None:
+    data = _read_json(out_dir / "queue" / "changesets.json")
+    rows = data.get("changesets") if isinstance(data, dict) else data
+    if not isinstance(rows, list):
         return []
     snippets = _snippet_by_unit_id(slug)
     threshold = _changeset_review_threshold(out_dir)

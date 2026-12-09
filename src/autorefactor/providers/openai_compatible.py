@@ -267,7 +267,7 @@ class AgentDeferredProvider(LLMProvider):
 
     def chat_json(self, system: str, user: str, *, temperature: float = 0.2) -> dict:
         raise DeferredToAgent(
-            "chat_backend=agent — call get_next_enrich_task / submit_enrich_result "
+            "chat_backend=agent — use refactor for agent planning "
             "(or use StubProvider for offline heuristic planning)."
         )
 

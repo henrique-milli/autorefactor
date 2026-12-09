@@ -22,6 +22,9 @@ def _match_indices(
     for idx, cs in enumerate(items):
         if cs.status not in {ChangesetStatus.PENDING, ChangesetStatus.IN_PROGRESS}:
             continue
+        # Generated prerequisites inherit evidence from the parent, not its action.
+        if cs.metrics_delta.get("followup"):
+            continue
         refs = {str(x) for x in (cs.evidence_refs or []) if x}
         if fids and refs & fids:
             matched.append(idx)
@@ -47,6 +50,14 @@ def _cascade_skip_followups(
                 continue
             parent = str((cs.metrics_delta or {}).get("parent_changeset_id") or "")
             if not parent or parent not in skipped_ids:
+                continue
+            if any(
+                cs.id in other.depends_on
+                and other.id not in skipped_ids
+                and other.status
+                in {ChangesetStatus.PENDING, ChangesetStatus.IN_PROGRESS}
+                for other in items
+            ):
                 continue
             items[idx] = cs.model_copy(
                 update={

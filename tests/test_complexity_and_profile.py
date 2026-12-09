@@ -86,7 +86,9 @@ def test_full_profile_includes_static(monkeypatch) -> None:
     monkeypatch.setenv("AUTOREFACTOR_PROFILE", "full")
     cfg = AutorefactorConfig(_env_file=None)
     assert cfg.enabled_sensors() == FULL_SENSORS
-    assert "static.semgrep" in cfg.enabled_sensors()
+    assert {"static.semgrep", "static.ruff", "static.java", "static.eslint"} <= set(
+        cfg.enabled_sensors().split(",")
+    )
 
 
 def test_requested_static_missing_is_error(tmp_path: Path, monkeypatch) -> None:
@@ -108,3 +110,45 @@ def test_requested_static_missing_is_error(tmp_path: Path, monkeypatch) -> None:
     by = {r.sensor: r for r in reports}
     assert by["static.semgrep"].status == "error"
     assert "not available" in (by["static.semgrep"].detail or "").lower()
+
+
+def test_nested_typescript_uses_image_config_and_reports_cli_errors(tmp_path, monkeypatch):
+    from subprocess import CompletedProcess
+
+    from autorefactor.sensors.static import eslint_sensor
+
+    (tmp_path / "lib").mkdir()
+    (tmp_path / "lib" / "example.ts").write_text("export const n: number = 1")
+    monkeypatch.setenv("AUTOREFACTOR_ESLINT_CONFIG", "/opt/eslint/eslint.config.cjs")
+    monkeypatch.setattr(eslint_sensor.shutil, "which", lambda name: name)
+    calls = []
+
+    def fail(cmd, **kwargs):
+        calls.append(cmd)
+        return CompletedProcess(cmd, 2, "", "bad config")
+
+    monkeypatch.setattr(eslint_sensor.subprocess, "run", fail)
+    cfg = AutorefactorConfig(workspace=tmp_path, sensors="static.eslint")
+    ctx = AnalysisContext(tmp_path, (tmp_path,), (), cfg, "balanced")
+    _, reports = run_sensors(ctx, concurrency=1)
+    assert calls[0][-2:] == ["--config", "/opt/eslint/eslint.config.cjs"]
+    assert reports[0].status == "error" and "bad config" in reports[0].detail
+
+
+def test_failed_pmd_does_not_reuse_prior_xml(tmp_path, monkeypatch):
+    from subprocess import CompletedProcess
+
+    from autorefactor.sensors.static import java_sensor
+
+    (tmp_path / "Foo.java").write_text("class Foo {}")
+    cfg = AutorefactorConfig(workspace=tmp_path, out_dir=tmp_path / "out", sensors="static.java")
+    stale = cfg.resolve_cache_dir() / f"pmd-{tmp_path.name}.xml"
+    stale.write_text("<pmd/>")
+    monkeypatch.setattr(java_sensor.shutil, "which", lambda name: name)
+    monkeypatch.setattr(
+        java_sensor.subprocess, "run", lambda cmd, **kw: CompletedProcess(cmd, 1, "", "PMD failed")
+    )
+    ctx = AnalysisContext(tmp_path, (tmp_path,), (), cfg, "balanced")
+    _, reports = run_sensors(ctx, concurrency=1)
+    assert not stale.exists()
+    assert reports[0].status == "error" and "PMD failed" in reports[0].detail

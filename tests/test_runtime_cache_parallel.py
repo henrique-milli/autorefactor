@@ -4,7 +4,6 @@ import json
 import re
 from pathlib import Path
 from typing import Any
-from unittest.mock import patch
 
 import pytest
 
@@ -15,7 +14,6 @@ from autorefactor.config import (
 from autorefactor.domain import CodeSpan, CodeUnit, UnitKind, content_hash
 from autorefactor.enrich.describe import describe_units
 from autorefactor.enrich.embed import embed_units
-from autorefactor.freshness import _run_has_analyze_artifacts
 from autorefactor.index.store import IndexStore
 from autorefactor.mcp import tools as T
 from autorefactor.providers.base import LLMProvider
@@ -149,17 +147,6 @@ def test_embed_units_parallel_preserves_order_and_stats(tmp_path: Path) -> None:
     store.close()
 
 
-def test_run_has_analyze_artifacts_fallback_on_attribute_error(tmp_path: Path) -> None:
-    out = tmp_path / "run"
-    out.mkdir()
-    (out / "manifest.json").write_text("{}", encoding="utf-8")
-    with patch(
-        "autorefactor.paths.run_has_analyze_artifacts",
-        side_effect=AttributeError("missing symbol"),
-    ):
-        assert _run_has_analyze_artifacts(out) is True
-
-
 def test_get_status_surfaces_runtime_and_pipeline(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     ws = tmp_path / "ws"
     ws.mkdir()
@@ -180,7 +167,6 @@ def test_get_status_surfaces_runtime_and_pipeline(tmp_path: Path, monkeypatch: p
 
     monkeypatch.setattr(T, "resolve_analyze_workspace", lambda _w=None: ws)
     monkeypatch.setattr(T, "resolve_out_dir", lambda _ws, _o=None: out)
-    monkeypatch.setattr(T, "_maybe_proxy", lambda *_a, **_k: None)
     monkeypatch.setattr(
         T,
         "load_merged_config",
