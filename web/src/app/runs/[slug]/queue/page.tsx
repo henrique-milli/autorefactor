@@ -15,6 +15,7 @@ const HITL_REASON_LABELS: Record<string, string> = {
   threshold_band: "Near-threshold — needs judgment",
   behavior_sensitive_dedup: "Behavior-sensitive dedup",
   architectural_wiring: "Architectural wiring",
+  agent_needs_approval: "Agent requested approval",
   wiring_blocked_structural: "Blocked on wiring decision",
   framework_sensitive_split: "Framework-sensitive split",
   placement_risk: "Placement risk",
@@ -251,6 +252,7 @@ export default async function QueuePage({
             slug={slug}
             changesetId={reviewNext.id}
             userDecision={reviewNext.user_decision}
+            revision={reviewNext.revision}
           />
           <div className="mt-3 flex flex-wrap gap-3 text-sm">
             <Link
@@ -287,10 +289,10 @@ export default async function QueuePage({
                 cs.user_decision === "proceed" &&
                 (cs.status === "pending" || cs.status === "in_progress");
               const showActions =
-                isReview ||
-                Boolean(cs.user_decision) ||
-                cs.status === "skipped" ||
-                cs.status === "blocked";
+                cs.status !== "done" && cs.status !== "in_progress" && (
+                  isReview || Boolean(cs.user_decision) ||
+                  cs.status === "skipped" || cs.status === "blocked"
+                );
               return (
                 <tr
                   key={cs.id}
@@ -336,9 +338,14 @@ export default async function QueuePage({
                           cs.rationale}
                       </p>
                     )}
+                    {cs.reopened ? <p className="text-xs text-danger">{cs.reopened}</p> : null}
+                    {cs.notes ? <p className="text-xs text-muted">{cs.notes}</p> : null}
+                    {cs.review_evidence?.length ? (
+                      <p className="break-all font-mono text-xs text-muted">{cs.review_evidence.join(", ")}</p>
+                    ) : null}
                     {cs.status ? (
                       <p className="mt-1 text-[11px] uppercase tracking-wide text-muted">
-                        {cs.status}
+                        {cs.disposition?.replaceAll("_", " ") || cs.status}
                       </p>
                     ) : null}
                     {targets.length ? (
@@ -354,6 +361,7 @@ export default async function QueuePage({
                         slug={slug}
                         changesetId={cs.id}
                         userDecision={cs.user_decision}
+                        revision={cs.revision}
                         compact
                       />
                     ) : null}

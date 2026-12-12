@@ -16,6 +16,7 @@ def sync_workspace_http(
     label: str | None = None,
     source: str | None = None,
     timeout: float = 600.0,
+    fingerprint: str | None = None,
 ) -> dict:
     """Pack the working tree and POST it to a autorefactor MCP sync endpoint."""
     buf = io.BytesIO()
@@ -40,6 +41,7 @@ def sync_workspace_http(
         headers={
             "Content-Type": "application/gzip",
             "Content-Length": str(len(payload)),
+            **({"X-Workspace-Fingerprint": fingerprint} if fingerprint else {}),
         },
     )
     try:

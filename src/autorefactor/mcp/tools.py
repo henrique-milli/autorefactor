@@ -23,6 +23,7 @@ from autorefactor.stages.analyze import build_provider, run_analyze
 from autorefactor.workspace_sync import (
     resolve_analyze_workspace,
     resolve_workspace_info,
+    serialized_workspace,
     workspace_status,
 )
 
@@ -67,6 +68,7 @@ def tool_save_config(partial: dict[str, Any], user_level: bool = False) -> dict[
     return {"ok": True, "path": str(path)}
 
 
+@serialized_workspace
 def _analyze_sync(
     workspace: str | None,
     out: str | None,
@@ -147,6 +149,7 @@ def _analyze_sync(
     }
 
 
+@serialized_workspace
 def tool_analyze(
     workspace: str | None = None,
     out: str | None = None,
@@ -169,6 +172,12 @@ def tool_analyze(
     from autorefactor import jobs as jobs_mod
 
     if background:
+        @serialized_workspace
+        def analyze_snapshot(workspace, out, skip_llm, describe_mode, focus, progress=None):
+            if resolve_out_dir(ws, Path(out) if out else None).resolve() != Path(lock_key):
+                return {"ok": False, "error": "workspace_mismatch"}
+            return _analyze_sync(str(ws), out, skip_llm, describe_mode, focus, progress)
+
         started = jobs_mod.start_analyze_job(
             workspace=workspace,
             out=out,
@@ -176,7 +185,7 @@ def tool_analyze(
             describe_mode=describe_mode,
             focus=focus,
             lock_key=lock_key,
-            runner=_analyze_sync,
+            runner=analyze_snapshot,
         )
         started.update(_workspace_echo(info))
         return started
@@ -345,7 +354,6 @@ def tool_get_status(workspace: str | None = None, out: str | None = None) -> dic
             if not payload.get("active_job"):
                 payload.setdefault("next_step", cta)
     if not fresh.get("fresh") and reason == "missing_fingerprint" and not payload.get("active_job"):
-        payload["ok"] = False
         payload["queue_blocked"] = True
         payload["next_step"] = (
             "Queue blocked (missing_fingerprint). Call analyze(background=true) and poll "
@@ -363,7 +371,7 @@ def _stale_report_banner(fresh: dict[str, Any]) -> str:
     reason = str((fresh.get("freshness") or {}).get("reason") or "stale")
     return (
         "**STALE RUN — report may not match the workspace "
-        f"({reason}).** Re-run analyze(background=true) before applying queue items."
+        f"({reason}).** Analyze to refresh the report. Refactor verifies evidence before assignment."
     )
 
 
@@ -398,7 +406,7 @@ def tool_get_report(
         payload["stale_banner"] = _stale_report_banner(fresh)
         payload["next_step"] = (
             "Report is stale — metrics reflect the last analyze. "
-            "Call analyze(background=true) before applying refactors."
+            "Call analyze(background=true) to refresh the report."
         )
     elif not fresh.get("fresh"):
         payload["stale"] = True

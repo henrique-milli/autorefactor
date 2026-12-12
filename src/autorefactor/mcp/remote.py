@@ -10,6 +10,7 @@ from functools import wraps
 from pathlib import Path
 from typing import Any
 
+from autorefactor.freshness import workspace_content_fingerprint
 from autorefactor.sync_client import sync_workspace_http
 
 _HEADERS = {
@@ -20,7 +21,6 @@ _HEADERS = {
 _proxy_lock = threading.Lock()
 _session_id: str | None = None
 _req_id = 0
-_last_sync_fingerprint: str | None = None
 _last_sync_root: Path | None = None
 
 
@@ -107,38 +107,15 @@ def _remote_workspace_identity() -> dict[str, Any] | None:
     return {
         "label": str(status.get("label") or status.get("sync_label") or ""),
         "source": str(status.get("source") or status.get("sync_source") or ""),
-        "file_count": int(status.get("file_count") or 0),
+        "fingerprint": status.get("content_fingerprint"),
     }
-
-
-def _workspace_mismatch(local: dict[str, Any], remote: dict[str, Any]) -> bool:
-    """True only when label or source disagree — file_count drift alone is tolerated."""
-    for key in ("label", "source"):
-        lv = str(local.get(key) or "")
-        rv = str(remote.get(key) or "")
-        if rv and lv and rv != lv:
-            return True
-    return False
-
-
-def _fingerprint(root: Path) -> str:
-    """Fast path+size+mtime fingerprint for avoiding redundant uploads (not freshness)."""
-    from autorefactor.extract.cache import repo_fingerprint
-
-    try:
-        return repo_fingerprint(root)
-    except Exception:  # noqa: BLE001
-        try:
-            return f"{root.resolve()}:{root.stat().st_mtime_ns}"
-        except OSError:
-            return str(root)
 
 
 def ensure_remote_workspace(
     *, path: str | None = None, force: bool = False
 ) -> dict[str, Any]:
     """Pack local workspace and POST to remote /v1/workspace/sync."""
-    global _last_sync_fingerprint, _last_sync_root
+    global _last_sync_root
     base = remote_base_url()
     if not base:
         raise RuntimeError("AUTOREFACTOR_REMOTE_URL is not set")
@@ -147,8 +124,10 @@ def ensure_remote_workspace(
     started = time.time()
     root = resolve_sync_root(path)
     remote_ws = "active"
-    fp = _fingerprint(root)
-    if not force and _last_sync_root == root and _last_sync_fingerprint == fp:
+    fp = workspace_content_fingerprint(root)
+    remote = None if force else _remote_workspace_identity()
+    if remote and remote.get("source") == str(root) and remote.get("fingerprint") == fp:
+        _last_sync_root = root
         return {
             "ok": True,
             "skipped": True,
@@ -168,6 +147,7 @@ def ensure_remote_workspace(
             url=sync_url,
             label=label,
             source=str(root),
+            fingerprint=fp,
         )
 
     try:
@@ -178,8 +158,10 @@ def ensure_remote_workspace(
         if not ensure_remote_engine():
             raise
         result = _upload()
+    if not result.get("ok") or result.get("content_fingerprint") != fp:
+        raise RuntimeError("Engine did not verify the uploaded checkout.")
     _last_sync_root = root
-    _last_sync_fingerprint = fp
+    result["fingerprint"] = fp
     result["local_root"] = str(root)
     result["remote_workspace"] = remote_ws
     result["duration_ms"] = int((time.time() - started) * 1000)
@@ -375,14 +357,12 @@ def _proxy_tool(name: str, args: dict[str, Any]) -> Any:
     timeout = _timeout_for(name, args)
     if name in {"list_jobs", "save_config"}:
         return call_remote_tool(name, args, timeout=timeout)
-    if (
-        name == "refactor" and args.get("job_id") and not args.get("outcome")
-    ) or name in {
-        "get_status",
-        "get_progress",
-        "get_agent_playbook",
-        "get_setup_requirements",
-    }:
+    if name == "refactor" and args.get("job_id") and not args.get("item_id"):
+        job = call_remote_tool("get_progress", {"job_id": args["job_id"]}, timeout=60)
+        if isinstance(job, dict) and job.get("status") == "running":
+            return {"ok": True, "phase": "analyzing", "job_id": args["job_id"],
+                    "percent": job.get("percent")}
+    if name in {"get_status", "get_progress", "get_agent_playbook", "get_setup_requirements"}:
         args.pop("path", None)
         args["workspace"] = "active"
         return call_remote_tool(name, args, timeout=timeout)
@@ -391,8 +371,7 @@ def _proxy_tool(name: str, args: dict[str, Any]) -> Any:
         root = _resolve_proxy_local_root(args)
         meta = ensure_remote_workspace(
             path=str(root),
-            force=name == "analyze"
-            or (name == "refactor" and args.get("outcome") == "done"),
+            force=name == "analyze",
         )
     except SyncRootError as exc:
         return {
@@ -404,20 +383,11 @@ def _proxy_tool(name: str, args: dict[str, Any]) -> Any:
     except Exception as exc:  # noqa: BLE001
         return {"ok": False, "error": "sync_failed", "detail": str(exc)[:500]}
 
-    if meta.get("skipped"):
-        local = {"label": root.name, "source": str(root)}
-        remote = _remote_workspace_identity()
-        if remote is None or _workspace_mismatch(local, remote):
-            return {
-                "ok": False,
-                "error": "workspace_mismatch",
-                "local": local,
-                "remote": remote,
-                "next_step": "Run analyze again for this project.",
-            }
-
     args.pop("path", None)
     args["workspace"] = "active"
+    if name == "refactor":
+        args["worker_source"] = str(root)
+        args["worker_fingerprint"] = meta["fingerprint"]
     result = call_remote_tool(name, args, timeout=timeout)
     if name == "analyze" and isinstance(result, dict):
         result["synced"] = True
@@ -426,8 +396,7 @@ def _proxy_tool(name: str, args: dict[str, Any]) -> Any:
 
 def reset_proxy_state() -> None:
     """Test helper."""
-    global _session_id, _req_id, _last_sync_fingerprint, _last_sync_root
+    global _session_id, _req_id, _last_sync_root
     _session_id = None
     _req_id = 0
-    _last_sync_fingerprint = None
     _last_sync_root = None

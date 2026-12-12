@@ -39,6 +39,27 @@ class Changeset(BaseModel):
     # UI decide-now / agent-execute-later: proceed | skip | blocked
     user_decision: str | None = None
     target_fingerprint: str | None = None
+    finding_key: str = ""
+    evidence_files: dict[str, str | None] = Field(default_factory=dict)
+    test_inventory: dict[str, str] | None = None
+    disposition: str | None = None
+    review_evidence: list[str] = Field(default_factory=list)
+    reopened: str | None = None
+
+
+class QueueDecision(BaseModel):
+    item_id: str
+    finding_key: str
+    disposition: str
+    actor: str
+    at: str
+    reason: str = ""
+    evidence: list[str] = Field(default_factory=list)
+    files: dict[str, str | None] = Field(default_factory=dict)
+    test_inventory: dict[str, str] | None = None
+    legacy_fingerprint: str | None = None
+    gate: str | None = None
+    request: str | None = None
 
 
 class NextChangesetResult(BaseModel):

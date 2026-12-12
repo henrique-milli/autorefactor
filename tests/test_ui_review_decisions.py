@@ -9,7 +9,7 @@ import pytest
 from autorefactor.changesets.models import Changeset, ChangesetStatus, ChangesetTarget
 from autorefactor.changesets.store import changeset_needs_hitl, set_user_decision
 from autorefactor.http import runs_api
-from autorefactor.queue import save_queue
+from autorefactor.queue import load_queue, save_queue
 
 
 def _hitl_cs(**kwargs) -> Changeset:
@@ -96,8 +96,8 @@ def test_get_next_auto_proceeds_ui_approved(
     set_user_decision(out, "hitl1", "proceed")
 
     from autorefactor.mcp.workflow import _next_edit
-    nxt = _next_edit(tmp_path, out)
-    assert nxt["phase"] == "edit"
+    nxt = _next_edit(out, load_queue(out), "checkout", 0.6)
+    assert nxt["phase"] == "review"
     assert nxt["item_id"] == "hitl1"
 
 
@@ -131,8 +131,8 @@ def test_get_next_approved_only_before_high_conf(
     save_queue(out, [high, approved])
 
     from autorefactor.mcp.workflow import _next_edit
-    nxt = _next_edit(tmp_path, out)
-    assert nxt["phase"] == "edit"
+    nxt = _next_edit(out, load_queue(out), "checkout", 0.6)
+    assert nxt["phase"] == "review"
     assert nxt["item_id"] == "approved_low"
 
 
@@ -143,7 +143,7 @@ def test_guidance_mentions_queue_ui_review() -> None:
     cfg = AutorefactorConfig(_env_file=None, api_key="sk-x", chat_backend="agent", embed_backend="local")
     g = build_agent_guidance(cfg)
     after = " ".join(g["workflow"])
-    assert "Approve/Skip" in after
-    assert "optional and last" in after
+    assert "user approval" in after
+    assert "/queue" in after
     text = format_mcp_instructions(g)
-    assert "Approve/Skip" in text or "queue UI" in text
+    assert "/queue" in text

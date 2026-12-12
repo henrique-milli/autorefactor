@@ -82,7 +82,7 @@ def test_missing_fingerprint_is_stale(tmp_path: Path) -> None:
     assert payload["freshness"]["reason"] == "missing_fingerprint"
 
 
-def test_missing_fingerprint_backfills_when_analyze_artifacts_exist(tmp_path: Path) -> None:
+def test_missing_fingerprint_stays_unknown_with_legacy_artifacts(tmp_path: Path) -> None:
     from autorefactor.changesets.models import ChangesetStatus
 
     ws = tmp_path / "ws"
@@ -117,10 +117,10 @@ def test_missing_fingerprint_backfills_when_analyze_artifacts_exist(tmp_path: Pa
     )
 
     payload = freshness_payload(workspace=ws, out_dir=out)
-    assert payload["fresh"] is True
-    assert payload["freshness"]["reason"] == "ok"
+    assert payload["fresh"] is False
+    assert payload["report_snapshot"]["fingerprint"] is None
     identity = json.loads((out / "run_identity.json").read_text(encoding="utf-8"))
-    assert identity.get("content_fingerprint")
+    assert "content_fingerprint" not in identity
 
 
 def test_fingerprint_ignores_sync_meta(tmp_path: Path) -> None:
@@ -233,7 +233,7 @@ def test_stale_fingerprint_preserves_done_skipped_and_surfaces_cta(tmp_path: Pat
     assert stale["apply_safe"] is False
     assert stale["metrics_review_ok"] is True
     assert stale.get("re_analyze_cta")
-    assert "Re-analyze" in stale["re_analyze_cta"]
+    assert "last analysis" in stale["re_analyze_cta"]
     assert [c.status for c in load_queue(out)] == [ChangesetStatus.DONE, ChangesetStatus.SKIPPED]
 
 

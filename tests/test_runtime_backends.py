@@ -5,12 +5,12 @@ from pathlib import Path
 import pytest
 
 from autorefactor.config import (
-    AutorefactorConfig,
     DEFAULT_CLOUD_LLM_MODEL,
     DEFAULT_LOCAL_EMBED_MODEL,
     DEFAULT_LOCAL_LLM_MODEL,
     EMBED_DEPENDENT_SENSORS,
     MISSING_API_KEY_HINT,
+    AutorefactorConfig,
 )
 from autorefactor.config_store import (
     default_user_config_path,
@@ -18,11 +18,19 @@ from autorefactor.config_store import (
     needs_setup,
     setup_hint,
 )
-from autorefactor.enrich.embed import embedding_cache_key, embed_units
+from autorefactor.enrich.embed import embed_units, embedding_cache_key
 from autorefactor.mcp.tools import tool_get_agent_playbook
-from autorefactor.providers import StubProvider, build_embedder, build_provider_from_config
-from autorefactor.runtime_status import runtime_detect_payload, runtime_health_payload, status_html
 from autorefactor.paths import autorefactor_home
+from autorefactor.providers import (
+    StubProvider,
+    build_embedder,
+    build_provider_from_config,
+)
+from autorefactor.runtime_status import (
+    runtime_detect_payload,
+    runtime_health_payload,
+    status_html,
+)
 
 
 def _cfg(**kwargs) -> AutorefactorConfig:
@@ -207,7 +215,7 @@ def test_mcp_instructions_contain_workflow() -> None:
     assert "SETUP REQUIRED" in text
     assert "Missing API key" in text
     assert "refactor" in text
-    assert "optional final review" in text
+    assert "approvals in the queue" in text
     assert "localhost:3000" in text
     assert "pending review" in text
     assert len(text) <= 4000
@@ -221,7 +229,7 @@ def test_agent_chat_guidance_continues_through_enrich() -> None:
     )
     joined = " ".join(g["workflow"])
     assert "ASK" not in joined
-    assert "plan or describe" in joined.lower()
+    assert "in review" in joined.lower() and "in describe" in joined.lower()
     assert "ensure_tests" in joined
     assert "outcome" in joined
     assert "autonomously" in joined

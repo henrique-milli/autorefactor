@@ -57,12 +57,12 @@ export default async function RunsPage() {
                       </Link>
                       {typeof r.fresh === "boolean" && !r.fresh ? (
                         <span className="rounded border border-danger/40 bg-danger-soft/50 px-1.5 py-0.5 text-[10px] uppercase tracking-wide text-danger">
-                          Stale
+                          Report out of date
                         </span>
                       ) : null}
-                      {r.fresh === true ? (
+                      {r.report_snapshot?.fingerprint && r.fresh === true ? (
                         <span className="rounded border border-line px-1.5 py-0.5 text-[10px] uppercase tracking-wide text-muted">
-                          Fresh
+                          Report matches engine checkout
                         </span>
                       ) : null}
                     </div>

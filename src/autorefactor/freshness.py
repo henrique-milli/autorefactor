@@ -3,34 +3,38 @@
 from __future__ import annotations
 
 import hashlib
-import json
 import subprocess
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-from autorefactor.paths import SYNC_META_NAME, load_run_identity, load_sync_meta, run_has_analyze_artifacts
+from autorefactor.paths import (
+    SYNC_META_NAME,
+    load_run_identity,
+    load_sync_meta,
+    run_has_analyze_artifacts,
+)
 
 _EVAL_SNAPSHOT_NAME = ".ar_eval_snapshot.json"
 
-def workspace_content_fingerprint(workspace: Path) -> str:
-    """Hash working-tree content using the same file selection as sync and extraction."""
+def workspace_file_hashes(workspace: Path) -> dict[str, str]:
     from autorefactor.workspace_sync import list_workspace_files
 
     root = Path(workspace).expanduser().resolve()
+    return {
+        rel: hashlib.sha256((root / rel).read_bytes()).hexdigest()
+        for rel in list_workspace_files(root)
+        if Path(rel).name not in {_EVAL_SNAPSHOT_NAME, SYNC_META_NAME}
+    }
+
+
+def workspace_content_fingerprint(workspace: Path, *, files: dict[str, str] | None = None) -> str:
+    """Hash the same file selection on the host and the engine."""
     h = hashlib.sha256()
-    if not root.is_dir():
-        return h.hexdigest()
-    for rel in list_workspace_files(root):
-        if Path(rel).name in {_EVAL_SNAPSHOT_NAME, SYNC_META_NAME}:
-            continue
-        try:
-            data = (root / rel).read_bytes()
-        except OSError:
-            continue
+    for rel, digest in (workspace_file_hashes(workspace) if files is None else files).items():
         h.update(rel.encode("utf-8", errors="replace"))
         h.update(b"\0")
-        h.update(hashlib.sha256(data).digest())
+        h.update(bytes.fromhex(digest))
         h.update(b"\n")
     return h.hexdigest()
 
@@ -66,17 +70,6 @@ def target_paths_fingerprint(workspace: Path, targets: list[Any]) -> str:
     return h.hexdigest()
 
 
-def advance_run_fingerprint(out_dir: Path, workspace: Path) -> dict[str, Any]:
-    """Re-anchor run identity fingerprint after intentional queue apply deltas."""
-    out_dir = Path(out_dir)
-    identity = load_run_identity(out_dir)
-    identity = enrich_identity_with_fingerprint(identity, workspace)
-    path = out_dir / "run_identity.json"
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(identity, indent=2), encoding="utf-8")
-    return identity
-
-
 def _queue_has_pending_apply(out_dir: Path) -> bool:
     from autorefactor.changesets.models import ChangesetStatus
     from autorefactor.queue import load_queue
@@ -97,15 +90,11 @@ def re_analyze_cta(
     if reason == "content_changed":
         if metrics_review_ok and queue_drained:
             return (
-                "**Re-analyze required** — workspace changed since last analyze. "
-                "Report metrics are OK for read-only review; queue apply is blocked. "
-                "Call analyze(background=true) to refresh before applying."
+                "This report reflects the last analysis. Run analyze to refresh its metrics."
             )
         if metrics_review_ok:
             return (
-                "**Re-analyze recommended** — workspace changed since last analyze. "
-                "Report metrics are OK for review; pending queue items may be stale. "
-                "Call analyze(background=true) before applying refactors."
+                "This report reflects the last analysis. Refactor checks each item's evidence before assignment."
             )
         return (
             "**Re-analyze required** — workspace changed since last analyze. "
@@ -151,19 +140,6 @@ def workspace_git_meta(workspace: Path) -> dict[str, Any]:
         return {"available": False, "head": None, "dirty": None}
 
 
-def backfill_run_identity_fingerprint(out_dir: Path, workspace: Path) -> dict[str, Any] | None:
-    """Persist content_fingerprint when analyze artifacts exist but identity lacks one."""
-    out_dir = Path(out_dir)
-    if not out_dir.is_dir() or not run_has_analyze_artifacts(out_dir):
-        return None
-    identity = load_run_identity(out_dir)
-    if identity.get("content_fingerprint"):
-        return identity
-    from autorefactor.paths import write_run_identity
-
-    return write_run_identity(out_dir, workspace)
-
-
 def freshness_payload(
     *,
     workspace: Path,
@@ -187,13 +163,22 @@ def freshness_payload(
     out_path = Path(out_dir)
     identity = load_run_identity(out_path)
     run_fp = identity.get("content_fingerprint")
-    if not run_fp:
-        backfilled = backfill_run_identity_fingerprint(out_path, workspace)
-        if backfilled:
-            identity = backfilled
-            run_fp = identity.get("content_fingerprint")
+    sync = load_sync_meta(workspace) or {}
+    provenance = {
+        "report_snapshot": {
+            "fingerprint": identity.get("analysis_fingerprint"),
+            "at": identity.get("fingerprinted_at") if identity.get("analysis_fingerprint") else None,
+        },
+        "worker_checkout": {
+            "fingerprint": current,
+            "at": sync.get("verified_at") or sync.get("synced_at"),
+            "state": "verified" if sync.get("content_fingerprint") == current
+            else "unknown" if sync else "direct",
+        },
+    }
     if not run_fp:
         return {
+            **provenance,
             "fresh": False,
             "apply_safe": False,
             "freshness": {
@@ -217,6 +202,7 @@ def freshness_payload(
         queue_drained=queue_drained,
     )
     return {
+        **provenance,
         "fresh": ok,
         "apply_safe": apply_safe,
         "metrics_review_ok": metrics_review_ok,
@@ -232,15 +218,18 @@ def freshness_payload(
     }
 
 
-def enrich_identity_with_fingerprint(identity: dict[str, Any], workspace: Path) -> dict[str, Any]:
+def enrich_identity_with_fingerprint(
+    identity: dict[str, Any], workspace: Path, *, fingerprint: str | None = None,
+) -> dict[str, Any]:
     """Attach fingerprint fields used at analyze time."""
     out = dict(identity)
-    out["content_fingerprint"] = workspace_content_fingerprint(workspace)
+    out["content_fingerprint"] = fingerprint or workspace_content_fingerprint(workspace)
+    out["analysis_fingerprint"] = out["content_fingerprint"]
     git = workspace_git_meta(workspace)
     if git.get("available"):
         out["git_head"] = git.get("head")
         out["git_dirty"] = git.get("dirty")
-    out["fingerprinted_at"] = datetime.now(timezone.utc).isoformat()
+    out["fingerprinted_at"] = datetime.now(UTC).isoformat()
     return out
 
 

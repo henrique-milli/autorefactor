@@ -11,8 +11,8 @@ from autorefactor.enrich_queue import save_enrich_tasks
 from autorefactor.enrich_queue.models import EnrichTask
 from autorefactor.mcp import workflow
 from autorefactor.mcp.server import _register_tools
-from autorefactor.paths import default_run_dir, write_run_identity
-from autorefactor.queue import load_queue, save_queue
+from autorefactor.paths import default_run_dir, load_run_identity, write_run_identity
+from autorefactor.queue import load_queue, reconcile_queue, review_revision, save_queue
 
 
 def change(key, **kwargs):
@@ -53,59 +53,72 @@ def run(tmp_path, monkeypatch):
     return ws, out, job
 
 
-def test_single_loop_verifies_changes_and_preserves_review(run):
-    ws, out, _ = run
-    call = workflow.refactor
-    first = call(path=str(ws))
-    assert first["phase"] == "edit" and first["item_id"] == "first"
-    assert call(job_id="scan")["item_id"] == "first"
-    assert (
-        call(job_id="scan", item_id="review", outcome="done")["error"]
-        == "not_current_item"
+def review(reply, disposition="ready", *, evidence=None, **extra):
+    return workflow.refactor(
+        job_id=reply["job_id"], item_id=reply["item_id"], result={
+            "revision": reply["revision"],
+            "checkout": reply["checkout"],
+            "disposition": disposition,
+            "reason": "Verified source behavior and existing tests",
+            "evidence": evidence or [reply["targets"][0]["path"]],
+            **extra,
+        },
     )
-    args = dict(job_id="scan", item_id="first", outcome="done")
-    assert call(**args)["error"] == "no_workspace_change"
-    (ws / "other.py").write_text("unrelated = True")
-    assert call(**args)["error"] == "no_workspace_change"
-    (ws / "first.py").write_text("value = 2")
-    second = call(**args)
-    assert second["item_id"] == "second"
-    assert call(**args)["error"] == "not_current_item"
-    last = call(job_id="scan", item_id="second", outcome="blocked", notes="not safe")
-    assert last["phase"] == "finished"
-    assert last["queue_counts"]["pending_hitl"] == 1
-    assert last["queue_counts"]["done"] == last["queue_counts"]["blocked"] == 1
-    assert load_queue(out)[0].status == ChangesetStatus.PENDING
-    set_user_decision(out, "review", "proceed")
-    assert call(path=str(ws))["item_id"] == "review"
 
 
-def test_rejected_plan_keeps_dependent_work_waiting(run):
+def test_review_verifies_edits_and_keeps_report_snapshot(run):
     ws, out, _ = run
+    report = load_run_identity(out)["analysis_fingerprint"]
+    initial = workflow.refactor(path=str(ws))
+    assert initial["phase"] == "review" and initial["item_id"] == "first"
+    first = review(initial)
+    assert first["phase"] == "edit" and first["item_id"] == "first"
+    args = dict(job_id="scan", item_id="first", outcome="implemented",
+                revision=first["revision"], notes="Simplified the implementation.",
+                validation="pytest tests/test_first.py passed")
+    assert workflow.refactor(**args)["error"] == "no_workspace_change"
+    (ws / "other.py").write_text("unrelated = True")
+    assert workflow.refactor(**args)["error"] == "no_workspace_change"
+    (ws / "first.py").write_text("value = 2")
+    second = workflow.refactor(**args)
+    assert second["phase"] == "review" and second["item_id"] == "second"
+    assert second["report_fingerprint"] == report != second["checkout"]
+    assert workflow.refactor(**args)["item_id"] == "second"
+    approval = review(second, "needs_approval")
+    assert approval["item_id"] == "review"
+    finished = review(approval, "declined")
+    assert finished["phase"] == "finished"
+    assert finished["queue_counts"]["done"] == 1
+    assert finished["queue_counts"]["pending_hitl"] == 1
+    second_row = next(row for row in load_queue(out) if row.id == "second")
+    set_user_decision(out, "second", "proceed", reason="The interface is private.",
+                      expected=review_revision(second_row))
+    assert review(workflow.refactor(job_id="scan"))["phase"] == "edit"
+
+
+def test_resume_discards_old_plan_before_source_review(run):
+    _, out, _ = run
     save_enrich_tasks(
         out,
         [EnrichTask(id="plan-a", kind="plan", payload={"findings": [{"id": "f1"}]})],
     )
-    call = workflow.refactor
-    assert call(path=str(ws))["phase"] == "plan"
-    args = dict(job_id="scan", item_id="plan-a")
-    assert call(**args, result={})["error"] == "validation_failed"
-    decision = dict(
-        title="not useful", action="split", valid=False, finding_ids=["wrong"]
-    )
-    assert (
-        call(**args, result={"decisions": [decision]})["error"] == "validation_failed"
-    )
-    decision["finding_ids"] = ["f1"]
-    assert (
-        call(**args, result={"decisions": [decision, decision]})["error"]
-        == "validation_failed"
-    )
-    final = call(**args, result={"decisions": [decision]})
-    assert final["phase"] == "finished"
-    assert final["queue_counts"]["pending_waiting"] == 1
-    assert final["queue_counts"]["skipped"] == 1
-    assert call(**args, result={"decisions": [decision]})["error"] == "not_current_item"
+    assert workflow.refactor(job_id="scan")["phase"] == "review"
+    assert workflow.tools._enrich_store(out).get("plan-a").status.value == "blocked"
+
+
+def test_review_detects_host_edit_and_reopens_completed_prerequisite(run):
+    ws, out, _ = run
+    first = workflow.refactor(job_id="scan")
+    (ws / "first.py").write_text("value = 2")
+    assert review(first)["error"] == "validation_failed"
+    reopened = workflow.refactor(job_id="scan")
+    assert "first.py" in reopened["reopened"]
+    assert review(reopened, "already_covered")["item_id"] == "second"
+    (ws / "first.py").write_text("value = 3")
+    next_item = workflow.refactor(job_id="scan")
+    assert next_item["item_id"] == "first"
+    assert "already covered" in next_item["reopened"]
+    assert next(row for row in load_queue(out) if row.id == "second").status == ChangesetStatus.PENDING
 
 
 def test_wrong_run_and_invalid_transitions_leave_queue_intact(run):
@@ -124,21 +137,33 @@ def test_wrong_run_and_invalid_transitions_leave_queue_intact(run):
     assert load_queue(out) == before
 
 
-def test_coverage_verification_ignores_production_edits(run):
+def test_behavior_specific_test_task_verifies_tests_and_scopes_dependency(run):
     ws, out, _ = run
-    item = change("first")
-    item.action = "ensure_tests"
-    item.status = ChangesetStatus.IN_PROGRESS
-    item.target_fingerprint = workflow._baseline(ws, item)
-    save_queue(out, [item])
+    first = workflow.refactor(job_id="scan")
+    review_task = review(first, "test_gap", test_behavior="Default value is 1")
+    assert review_task["action"] == "ensure_tests"
+    assert "Default value is 1" in review_task["title"]
+    task_id = review_task["item_id"]
+    items = {item.id: item for item in load_queue(out)}
+    assert items["first"].depends_on == [task_id]
+    assert items["review"].depends_on == []
+    edit = review(review_task)
+    args = dict(job_id="scan", item_id=task_id, outcome="implemented", revision=edit["revision"],
+                notes="Added a default-value assertion.", validation="pytest passed")
     (ws / "first.py").write_text("value = 2")
-    assert (
-        workflow._finish(ws, out, item.id, "done", "")["error"] == "no_workspace_change"
-    )
-    (ws / "test_first.py").write_text(
-        "from first import value\ndef test_value(): assert value == 2\n"
-    )
-    assert workflow._finish(ws, out, item.id, "done", "") is None
+    assert workflow.refactor(**args)["error"] == "no_workspace_change"
+    (ws / "test_first.py").write_text("from first import value\ndef test_value(): assert value == 2\n")
+    assert workflow.refactor(**args)["error"] == "evidence_changed"
+    (ws / "first.py").write_text("value = 1\n")
+    next_item = workflow.refactor(**args)
+    assert next_item["item_id"] == "first"
+    assert load_queue(out)[-1].disposition == "implemented"
+    (ws / "test_unrelated.py").write_text("def test_unrelated(): pass")
+    assert workflow.refactor(job_id="scan")["item_id"] == "first"
+    assert load_queue(out)[-1].disposition == "implemented"
+    (ws / "test_first.py").write_text("def test_value(): pass")
+    assert workflow.refactor(job_id="scan")["item_id"] == task_id
+    assert "test_first.py" in load_queue(out)[-1].reopened
 
 
 def test_mcp_registry_matches_across_transports(monkeypatch):
@@ -165,8 +190,6 @@ def test_mcp_registry_matches_across_transports(monkeypatch):
 
 
 def test_rescan_keeps_only_unchanged_decisions(run):
-    from autorefactor.queue import reconcile_queue
-
     ws, out, _ = run
     items = [change("first"), change("second"), change("review")]
     reconcile_queue(ws, out, items)
@@ -178,33 +201,26 @@ def test_rescan_keeps_only_unchanged_decisions(run):
     rescanned = [change("first"), change("second"), change("review")]
     reconcile_queue(ws, out, rescanned)
     assert [c.status.value for c in rescanned] == ["skipped", "done", "pending"]
-    assert rescanned[2].user_decision is None
+    assert rescanned[2].user_decision == "proceed"
     (ws / "first.py").write_text("value = 4")
     reopened = change("first")
     reconcile_queue(ws, out, [reopened])
     assert reopened.status == ChangesetStatus.PENDING
 
 
-def test_plan_does_not_convert_coverage_prerequisite_to_structural_edit(run):
+def test_rescan_keeps_history_for_changed_ids_and_missing_findings(run):
     ws, out, _ = run
-    prep = change(
-        "first",
-        evidence_refs=["f1"],
-        metrics_delta={"followup": True, "parent_changeset_id": "second"},
-    )
-    prep.action = "ensure_tests"
-    save_queue(
-        out, [prep, change("second", evidence_refs=["f1"], depends_on=["first"])]
-    )
-    task = EnrichTask(id="plan-a", kind="plan", payload={"findings": [{"id": "f1"}]})
-    save_enrich_tasks(out, [task])
-    workflow._apply_result(
-        out,
-        task,
-        {
-            "decisions": [
-                dict(title="extract", action="extract_shared", finding_ids=["f1"])
-            ]
-        },
-    )
-    assert [c.action for c in load_queue(out)] == ["ensure_tests", "extract_shared"]
+    first = change("first")
+    reconcile_queue(ws, out, [first])
+    set_user_decision(out, first.id, "skip", reason="Same behavior already exists.")
+    reconcile_queue(ws, out, [])
+    renamed = first.model_copy(update={"id": "renamed", "title": "New title"})
+    reconcile_queue(ws, out, [renamed])
+    assert renamed.status == ChangesetStatus.SKIPPED
+    assert renamed.notes == "Same behavior already exists."
+    stored = load_queue(out)[0]
+    with pytest.raises(ValueError, match="Reload the queue"):
+        set_user_decision(out, renamed.id, "proceed", expected=review_revision(first))
+    set_user_decision(out, renamed.id, None, expected=review_revision(stored))
+    reconcile_queue(ws, out, [change("first")])
+    assert load_queue(out)[0].status == ChangesetStatus.PENDING

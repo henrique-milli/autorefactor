@@ -79,32 +79,36 @@ the returned `job_id`. Each response tells it what to do next.
 | Phase | Agent action |
 | --- | --- |
 | `analyzing` | Poll with the job ID. |
-| `plan` or `describe` | Check the local evidence and return the requested JSON as `result` with `item_id`. |
-| `edit` | Apply a focused change locally, test it, and return `item_id`, `outcome` and `notes`. |
-| `finished` | Run the suite, summarize results and leave outstanding decisions for optional review. |
+| `describe` | Return the requested documentation as `result` with `item_id`. |
+| `review` | Check source and tests. Return a `result` with `revision`, `checkout`, `disposition`, `reason`, and an `evidence` list of checkout-relative files. |
+| `edit` | Check the supplied file hashes, edit locally, run focused tests, and return `item_id`, `revision`, `outcome`, and `notes`. Include the test command and result in `validation` for `implemented`. |
+| `finished` | Run the suite, summarize results, and send any approval requests to the queue UI. |
 
-The server checks for changes to the target files or tests before accepting `done`.
-Use `blocked` or `skipped` for work that cannot proceed. Only completed prerequisites
-unlock dependent changes. Independent work continues.
+Review dispositions are `ready`, `already_covered`, `declined`, `deferred`, `needs_approval`,
+and `test_gap`. For `test_gap`, name the missing behavior in `test_behavior`. The queue
+creates a test task linked to the refactor. A verified implementation or existing test can
+satisfy that prerequisite. Missing coverage appears as a gap in report evidence.
 
-The stdio client automatically uploads the working tree, including uncommitted changes.
-Polling and planning use the server snapshot. Edits stay in the local checkout and flow
-one way to the server for verification. Omit `AUTOREFACTOR_REMOTE_URL` to run in-process.
+The stdio client verifies the host checkout before handing out work and when the agent
+submits an edit. It uploads uncommitted changes when the engine snapshot differs. Reports
+keep their original analysis fingerprint. The queue checks each item's evidence before
+assignment, so independent work can continue while the report is older than the checkout.
 
-Calling `refactor` again resumes a fresh queue, including items approved in the UI.
-Use `refresh=true` to rescan. For analysis only, use `analyze`, `get_progress` and `get_report`.
+Use `refactor(refresh=true)` to rescan. The queue keeps its decision history across rescans
+and explains when evidence requires another review. Restart the stdio client and server
+together when upgrading.
 
-**Upgrading** — Restart the stdio client and server together. The former sync, enrichment,
-confirmation and marking tools have been replaced by this loop. The CLI, UI and MCP server
-now share `queue/changesets.json`. Rescan any run that only has the older queue format.
+For analysis only, use `analyze`, `get_progress` and `get_report`.
 
 ## Providers
 
 For semantic analysis, configure an OpenAI-compatible provider in Settings or use `AUTOREFACTOR_API_KEY`. Source snippets are sent to the configured provider for embeddings and HTTP chat.
 
-For local embeddings, run Ollama and select **Local agent** in Settings. This uses the host agent for planning and Ollama for embeddings. Set `AUTOREFACTOR_OLLAMA_BASE_URL=http://127.0.0.1:11434/v1` when Ollama runs on the host.
+For local embeddings, run Ollama and select **Local agent** in Settings. This uses Ollama for embeddings and the host agent for queue review. Set `AUTOREFACTOR_OLLAMA_BASE_URL=http://127.0.0.1:11434/v1` when Ollama runs on the host.
 
 The main settings are `chat_backend` (`agent`, `http`, `none`), `embed_backend` (`local`, `http`, `none`), and `describe_mode` (`raw`, `describe`). Outside the image, defaults use cloud HTTP providers and require a key. `--skip-llm` uses synthetic providers for testing; use `--offline` for a real scan without provider calls.
+
+Set `AUTOREFACTOR_PLANNER_ADVICE=1` with HTTP chat to include advisory evidence summaries and possible overlaps in queue briefs.
 
 Configuration is stored in `~/.autorefactor/config.toml`, with workspace overrides in `.autorefactor.toml`. See [.env.example](.env.example) for environment options and [runtime backends](docs/runtime-backends.md) for details. Keep the engine and UI on localhost: neither has authentication.
 

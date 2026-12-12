@@ -13,6 +13,12 @@ export type RunSummary = {
   debt_score?: number | null;
   agent_friction?: number | null;
   fresh?: boolean;
+  report_snapshot?: { fingerprint?: string | null; at?: string | null };
+  worker_checkout?: {
+    fingerprint?: string | null;
+    at?: string | null;
+    state?: "verified" | "direct" | "unknown";
+  };
   freshness?: {
     run_fingerprint?: string | null;
     current_fingerprint?: string | null;
@@ -165,6 +171,11 @@ export type ChangesetLite = {
   upside_kind?: string | null;
   /** UI decide-now: proceed | skip | blocked */
   user_decision?: string | null;
+  disposition?: string | null;
+  revision?: string;
+  notes?: string;
+  review_evidence?: string[];
+  reopened?: string | null;
   /** True when this is a real multi-target dedup/clone comparison. */
   compare_targets?: boolean;
   metrics_delta?: Record<string, unknown>;
@@ -257,13 +268,15 @@ export async function patchChangesetDecision(
   slug: string,
   changesetId: string,
   decision: "proceed" | "skip" | "blocked" | null,
+  reason: string,
+  revision?: string,
 ) {
   const res = await fetch(
     `${BASE}/v1/runs/${encodeURIComponent(slug)}/changesets/${encodeURIComponent(changesetId)}`,
     {
       method: "PATCH",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ decision }),
+      body: JSON.stringify({ decision, reason, revision }),
     },
   );
   const body = (await res.json().catch(() => ({}))) as {

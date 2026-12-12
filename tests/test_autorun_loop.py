@@ -53,8 +53,6 @@ def test_unresolved_prep_does_not_interrupt_autorun(tmp_path: Path) -> None:
     )
     prep = ready.model_copy(update={"id": "prep", "action": "ensure_tests"})
     store.save([prep, ready])
-    from autorefactor.mcp.workflow import _next_edit
-
-    assert _next_edit(tmp_path, tmp_path)["item_id"] == "ready"
+    assert store.next_pending().changeset.id == "ready"
     store.mark("ready", "done")
-    assert _next_edit(tmp_path, tmp_path)["phase"] == "finished"
+    assert store.next_pending().changeset.id == "prep"

@@ -9,7 +9,12 @@ from pathlib import Path
 from typing import Any
 
 from autorefactor.config_store import load_merged_config, save_config
-from autorefactor.paths import autorefactor_home, default_run_dir, load_run_identity, run_identity_for_workspace
+from autorefactor.paths import (
+    autorefactor_home,
+    default_run_dir,
+    load_run_identity,
+    run_identity_for_workspace,
+)
 
 _SECRET_KEYS = frozenset(
     {
@@ -108,12 +113,11 @@ def _run_matches_active(out_dir: Path, identity: dict[str, Any], active_ws: Path
     if out_dir.name == active_id.get("slug"):
         return True
     src = identity.get("source")
-    if src and src == active_id.get("source"):
-        return True
+    active_src = active_id.get("source")
+    if src and active_src:
+        return src == active_src
     label = identity.get("label") or identity.get("display_name")
-    if label and label == active_id.get("label"):
-        return True
-    return False
+    return bool(label and label == active_id.get("label"))
 
 
 def _freshness_for_list_row(out_dir: Path, identity: dict[str, Any]) -> dict[str, Any]:
@@ -135,11 +139,15 @@ def _freshness_for_summary(out_dir: Path, identity: dict[str, Any]) -> dict[str,
     ws_raw = identity.get("workspace")
     if isinstance(ws_raw, str) and ws_raw.strip():
         ws = Path(ws_raw).expanduser()
-        if ws.is_dir():
+        if ws.is_dir() and (active is None or ws.resolve() != active.resolve()):
             return freshness_payload(workspace=ws, out_dir=out_dir)
-    if active is not None:
-        return freshness_payload(workspace=active, out_dir=out_dir)
-    return {}
+    return {
+        "report_snapshot": {
+            "fingerprint": identity.get("analysis_fingerprint"),
+            "at": identity.get("fingerprinted_at") if identity.get("analysis_fingerprint") else None,
+        },
+        "worker_checkout": {"state": "unknown"},
+    }
 
 
 def list_runs() -> list[dict[str, Any]]:
@@ -312,7 +320,7 @@ def _changeset_review_threshold(out_dir: Path) -> float:
 def load_changesets(slug: str) -> list[Any] | None:
     from autorefactor.changesets.models import ChangesetStatus
     from autorefactor.changesets.store import changeset_needs_hitl
-    from autorefactor.queue import load_queue
+    from autorefactor.queue import load_queue, review_revision
     from autorefactor.report.roi import changeset_why, plain_english_upside, upside_kind
     from autorefactor.snippets import enrich_targets_from_snippet_map
 
@@ -368,6 +376,7 @@ def load_changesets(slug: str) -> list[Any] | None:
             else cs.get("user_decision")
         )
         if cs_model is not None:
+            row["revision"] = review_revision(cs_model)
             row["why"] = changeset_why(cs_model)
             row["benefit"] = plain_english_upside(cs_model)
             row["upside_kind"] = upside_kind(cs_model)
@@ -388,6 +397,7 @@ def apply_changeset_decision(
     slug: str,
     changeset_id: str,
     decision: str | None,
+    *, reason: str = "", expected: str | None = None,
 ) -> dict[str, Any]:
     """UI review: approve (proceed), skip, blocked, or undo (null)."""
     from autorefactor.changesets.store import changeset_needs_hitl, set_user_decision
@@ -396,7 +406,7 @@ def apply_changeset_decision(
     if out_dir is None:
         return {"ok": False, "error": "not_found"}
     try:
-        updated = set_user_decision(out_dir, changeset_id, decision)
+        updated = set_user_decision(out_dir, changeset_id, decision, reason=reason, expected=expected)
     except KeyError:
         return {"ok": False, "error": "changeset_not_found"}
     except ValueError as exc:

@@ -4,7 +4,13 @@ import logging
 import re
 from concurrent.futures import ThreadPoolExecutor, as_completed
 
-from rich.progress import BarColumn, Progress, SpinnerColumn, TaskProgressColumn, TextColumn
+from rich.progress import (
+    BarColumn,
+    Progress,
+    SpinnerColumn,
+    TaskProgressColumn,
+    TextColumn,
+)
 
 from autorefactor.agenda import (
     build_planning_brief,
@@ -645,6 +651,12 @@ def decisions_to_changesets(
                 and finding.metadata.get("kind")
             ):
                 metrics["kind"] = finding.metadata["kind"]
+        rules = {
+            (finding.sensor, str(finding.metadata.get("kind") or ""))
+            for fid in decision.finding_ids
+            if (finding := findings_by_id.get(fid)) is not None
+        }
+        metrics["finding_rule"] = [list(rule) for rule in sorted(rules)]
         wiring_kind = str(metrics.get("kind") or "")
         if wiring_kind in _ARCHITECTURAL_WIRING_KINDS and action == "ensure_tests":
             method_hint = ""
@@ -685,7 +697,7 @@ def decisions_to_changesets(
 def plan_findings(
     findings: list[Finding],
     units: list[CodeUnit],
-    provider: LLMProvider,
+    provider: LLMProvider | None,
     *,
     concurrency: int = 8,
     max_component_size: int = 8,
@@ -700,80 +712,97 @@ def plan_findings(
     confirmed: list[ConfirmedFinding] = []
     decisions: list[PlannerDecision] = []
 
-    with Progress(
-        SpinnerColumn(),
-        TextColumn("[progress.description]{task.description}"),
-        BarColumn(),
-        TaskProgressColumn(),
-    ) as progress:
-        task = progress.add_task("Planning agenda components", total=len(components))
-        with ThreadPoolExecutor(max_workers=max(1, concurrency)) as pool:
-            futures = {}
-            for i, comp in enumerate(components):
-                brief = build_planning_brief(comp, units_by_id, component_id=f"c{i}")
-                futures[pool.submit(plan_brief, brief, units_by_id, provider)] = comp
-            for fut in as_completed(futures):
-                comp = futures[fut]
-                try:
-                    part = fut.result()
-                except Exception as exc:  # noqa: BLE001
-                    logger.warning("component plan crashed: %s", exc)
-                    part = []
-                if not part:
-                    part = []
-                    for f in comp:
-                        keep = _fallback_keep_finding(f) and not _requires_disposition_pass(f)
-                        part.append(
-                            _decision_from_finding(
-                                f,
-                                units_by_id=units_by_id,
-                                findings_by_id={x.id: x for x in comp},
-                                rationale="Fallback: empty/crashed component plan.",
-                                disposition="keep" if keep else "trash",
+    if provider is None:
+        by_id = {f.id: f for f in findings}
+        for finding in findings:
+            if finding.goal == AnalysisGoal.COVERAGE:
+                continue
+            row = _apply_architectural_wiring_rules(
+                _decision_from_finding(finding, units_by_id=units_by_id,
+                                       findings_by_id=by_id, rationale=finding.evidence,
+                                       disposition="keep"),
+                by_id,
+            )
+            decisions.append(row)
+            confirmed.append(ConfirmedFinding(
+                finding=finding, valid=row.valid, reasoning=row.rationale,
+                refined_action=row.action, disposition=row.disposition,
+            ))
+    else:
+        with Progress(
+            SpinnerColumn(),
+            TextColumn("[progress.description]{task.description}"),
+            BarColumn(),
+            TaskProgressColumn(),
+        ) as progress:
+            task = progress.add_task("Planning agenda components", total=len(components))
+            with ThreadPoolExecutor(max_workers=max(1, concurrency)) as pool:
+                futures = {}
+                for i, comp in enumerate(components):
+                    brief = build_planning_brief(comp, units_by_id, component_id=f"c{i}")
+                    futures[pool.submit(plan_brief, brief, units_by_id, provider)] = comp
+                for fut in as_completed(futures):
+                    comp = futures[fut]
+                    try:
+                        part = fut.result()
+                    except Exception as exc:  # noqa: BLE001
+                        logger.warning("component plan crashed: %s", exc)
+                        part = []
+                    if not part:
+                        part = []
+                        for f in comp:
+                            keep = _fallback_keep_finding(f) and not _requires_disposition_pass(f)
+                            part.append(
+                                _decision_from_finding(
+                                    f,
+                                    units_by_id=units_by_id,
+                                    findings_by_id={x.id: x for x in comp},
+                                    rationale="Fallback: empty/crashed component plan.",
+                                    disposition="keep" if keep else "trash",
+                                )
                             )
+                    known = set(units_by_id)
+                    comp_by_id = {x.id: x for x in comp}
+                    cleaned: list[PlannerDecision] = []
+                    for row in part:
+                        row = _apply_architectural_wiring_rules(row, comp_by_id)
+                        payload = row.model_dump(mode="json")
+                        payload["flag_ids"] = payload.get("finding_ids") or []
+                        reason = (
+                            decision_structural_reason(payload, known, units_by_id)
+                            if row.valid
+                            else "invalid"
                         )
-                known = set(units_by_id)
-                comp_by_id = {x.id: x for x in comp}
-                cleaned: list[PlannerDecision] = []
-                for row in part:
-                    row = _apply_architectural_wiring_rules(row, comp_by_id)
-                    payload = row.model_dump(mode="json")
-                    payload["flag_ids"] = payload.get("finding_ids") or []
-                    reason = (
-                        decision_structural_reason(payload, known, units_by_id)
-                        if row.valid
-                        else "invalid"
-                    )
-                    if reason and row.valid:
-                        row = row.model_copy(
-                            update={
-                                "valid": False,
-                                "disposition": "trash",
-                                "rationale": f"{row.rationale} [structural:{reason}]",
-                            }
-                        )
-                    cleaned.append(row)
-                decisions.extend(cleaned)
-                by_id = {f.id: f for f in comp}
-                seen_in_comp: dict[str, ConfirmedFinding] = {}
-                for row in cleaned:
-                    for fid in row.finding_ids:
-                        finding = by_id.get(fid)
-                        if not finding:
-                            continue
-                        entry = ConfirmedFinding(
-                            finding=finding,
-                            valid=row.valid,
-                            reasoning=row.rationale,
-                            refined_action=row.action if row.valid else None,
-                            disposition=row.disposition,
-                        )
-                        prev = seen_in_comp.get(fid)
-                        # Prefer a valid selection if the model emitted duplicates
-                        if prev is None or (entry.valid and not prev.valid):
-                            seen_in_comp[fid] = entry
-                confirmed.extend(seen_in_comp.values())
-                progress.advance(task)
+                        if reason and row.valid:
+                            row = row.model_copy(
+                                update={
+                                    "valid": False,
+                                    "disposition": "trash",
+                                    "rationale": f"{row.rationale} [structural:{reason}]",
+                                }
+                            )
+                        cleaned.append(row)
+                    decisions.extend(cleaned)
+                    by_id = {f.id: f for f in comp}
+                    seen_in_comp: dict[str, ConfirmedFinding] = {}
+                    for row in cleaned:
+                        for fid in row.finding_ids:
+                            finding = by_id.get(fid)
+                            if not finding:
+                                continue
+                            entry = ConfirmedFinding(
+                                finding=finding,
+                                valid=row.valid,
+                                reasoning=row.rationale,
+                                refined_action=row.action if row.valid else None,
+                                disposition=row.disposition,
+                            )
+                            prev = seen_in_comp.get(fid)
+                            # Prefer a valid selection if the model emitted duplicates
+                            if prev is None or (entry.valid and not prev.valid):
+                                seen_in_comp[fid] = entry
+                    confirmed.extend(seen_in_comp.values())
+                    progress.advance(task)
 
     seen = {c.finding.id for c in confirmed}
     for finding in findings:
@@ -791,6 +820,9 @@ def plan_findings(
         decisions, units_by_id, findings_by_id={f.id: f for f in findings}
     )
     changesets = _dedupe_changesets(changesets)
+    if provider is None:
+        for item in changesets:
+            item.metrics_delta.pop("plan_disposition", None)
     # Prefer cross-repo + high confidence + real dedup upside in the agent queue
     changesets.sort(
         key=lambda c: (

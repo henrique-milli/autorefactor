@@ -113,7 +113,9 @@ def resolve_out_dir(workspace: Path, out: Path | None) -> Path:
     return Path(out).expanduser() if out is not None else default_run_dir(workspace)
 
 
-def write_run_identity(out_dir: Path, workspace: Path) -> dict[str, Any]:
+def write_run_identity(
+    out_dir: Path, workspace: Path, *, fingerprint: str | None = None,
+) -> dict[str, Any]:
     """Persist identity next to report artifacts for the UI."""
     from autorefactor.freshness import enrich_identity_with_fingerprint
 
@@ -122,9 +124,11 @@ def write_run_identity(out_dir: Path, workspace: Path) -> dict[str, Any]:
     out_dir.mkdir(parents=True, exist_ok=True)
     # Actual directory name is the slug used for this run
     identity = {**identity, "slug": out_dir.name}
-    identity = enrich_identity_with_fingerprint(identity, workspace)
+    identity = enrich_identity_with_fingerprint(identity, workspace, fingerprint=fingerprint)
     path = out_dir / "run_identity.json"
-    path.write_text(json.dumps(identity, indent=2), encoding="utf-8")
+    tmp = path.with_suffix(".tmp")
+    tmp.write_text(json.dumps(identity, indent=2), encoding="utf-8")
+    tmp.replace(path)
     return identity
 
 

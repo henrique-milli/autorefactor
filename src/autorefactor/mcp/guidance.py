@@ -21,13 +21,15 @@ def build_agent_guidance(config: AutorefactorConfig) -> dict[str, Any]:
     workflow = [
         "For edits call refactor(path='/absolute/project') and continue autonomously. "
         "For analysis only use analyze, get_progress and get_report without editing.",
-        "Repeat refactor with the returned job_id. In analyzing wait briefly and poll. "
-        "For plan or describe, evaluate the evidence and pass item_id and result as instructed.",
-        "In edit, inspect the local targets and apply only obvious, in-scope improvements. "
-        "For ensure_tests write focused characterization tests. Run relevant tests. "
-        "Return item_id, outcome (done, blocked or skipped) and notes to refactor.",
-        "At finished, run the suite and report changes and blockers. Human review is optional "
-        f"and last. Link {_UI_HOME}/runs/<slug>/queue for Approve/Skip if decisions remain.",
+        ("Repeat refactor with the returned job_id. Poll while analyzing. "
+         "In review, read the local source and tests and submit the requested result with the "
+         "revision, checkout, evidence paths, reason and disposition."),
+        "In describe, return the requested documentation as result.",
+        ("In edit, compare evidence_files against the checkout and keep changes focused. "
+         "For ensure_tests write focused characterization tests. Run relevant tests. "
+         "Return item_id, revision, outcome and notes with the test command and result."),
+        ("At finished, run the suite and report changes and blockers. "
+         f"Link {_UI_HOME}/runs/<slug>/queue if user approval is needed."),
     ]
     forbidden = [
         "Do not ask for phase approvals or perform a separate sync.",
@@ -61,8 +63,8 @@ def build_agent_guidance(config: AutorefactorConfig) -> dict[str, Any]:
             "stale_reasons": ["content_changed", "missing_fingerprint", "no_run"],
             "guidance": (
                 "fresh=true → reuse report/queue OK for read-only questions; "
-                "fresh=false or user wants refresh → analyze(background=true) and poll; "
-                "continue automatically within the requested scope"
+                "refactor checks each item's evidence against the worker checkout. "
+                "Run analyze to update report metrics."
             ),
         },
         "needs_setup": needs_setup(cfg),
@@ -85,7 +87,7 @@ def format_mcp_instructions(guidance: dict[str, Any] | None = None) -> str:
         guidance = build_agent_guidance(load_merged_config())
     from autorefactor.mcp.remote import remote_enabled
 
-    lines = ["autorefactor MCP — autonomous refactoring with optional final review."]
+    lines = ["autorefactor MCP — source-backed refactoring with approvals in the queue when needed."]
     if not remote_enabled():
         chat = guidance.get("chat_backend", "")
         embed = guidance.get("embed_backend", "")

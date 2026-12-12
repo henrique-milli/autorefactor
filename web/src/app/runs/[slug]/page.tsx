@@ -51,12 +51,12 @@ export default async function RunRoiPage({
             <h1 className="text-4xl">{title}</h1>
             {summary && typeof summary.fresh === "boolean" && !summary.fresh ? (
               <span className="rounded border border-danger/40 bg-danger-soft/50 px-2 py-0.5 text-xs uppercase tracking-wide text-danger">
-                Stale
+                Report out of date
               </span>
             ) : null}
-            {summary?.fresh === true ? (
+            {summary?.report_snapshot?.fingerprint && summary.fresh === true ? (
               <span className="rounded border border-line px-2 py-0.5 text-xs uppercase tracking-wide text-muted">
-                Fresh
+                Report matches engine checkout
               </span>
             ) : null}
           </div>
@@ -78,11 +78,30 @@ export default async function RunRoiPage({
             ) : null}
           </p>
           <p className="mt-1 font-mono text-xs text-muted">{slug}</p>
-          {summary?.freshness?.reason && summary.fresh === false ? (
-            <p className="mt-1 text-xs text-muted">
-              Freshness: {summary.freshness.reason}
-            </p>
-          ) : null}
+          <dl className="mt-2 space-y-1 text-xs text-muted">
+            <div className="flex flex-wrap gap-x-2">
+              <dt className="font-medium text-ink">Report snapshot</dt>
+              <dd>
+                {summary?.report_snapshot?.fingerprint ? (
+                  <span title={summary.report_snapshot.fingerprint}>
+                    {summary.report_snapshot.fingerprint.slice(0, 12)}
+                    {summary.report_snapshot.at ? ` · ${new Date(summary.report_snapshot.at).toLocaleString()}` : ""}
+                  </span>
+                ) : "Unknown"}
+              </dd>
+            </div>
+            <div className="flex flex-wrap gap-x-2">
+              <dt className="font-medium text-ink">Worker checkout</dt>
+              <dd>
+                {summary?.worker_checkout?.state === "verified" ? (
+                  <span title={summary.worker_checkout.fingerprint ?? undefined}>
+                    {summary.worker_checkout.fingerprint?.slice(0, 12)}
+                    {summary.worker_checkout.at ? ` · Verified ${new Date(summary.worker_checkout.at).toLocaleString()}` : ""}
+                  </span>
+                ) : summary?.worker_checkout?.state === "direct" ? "Direct checkout" : "Awaiting worker verification"}
+              </dd>
+            </div>
+          </dl>
         </div>
         <DeleteRunButton slug={slug} redirectTo="/runs" />
       </div>

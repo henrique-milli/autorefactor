@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import os
 
 from rich.console import Console
 
@@ -13,22 +14,36 @@ from autorefactor.artifacts import (
 )
 from autorefactor.config import MISSING_API_KEY_HINT, AutorefactorConfig
 from autorefactor.config_store import needs_setup, setup_hint
-from autorefactor.domain import AnalysisArtifacts, AnalysisGoal, DocumentReport, RunManifest, UnitKind, utc_now_iso
+from autorefactor.domain import (
+    AnalysisArtifacts,
+    DocumentReport,
+    RunManifest,
+    UnitKind,
+    utc_now_iso,
+)
 from autorefactor.enrich.coverage import enrich_coverage
 from autorefactor.enrich.describe import describe_units
 from autorefactor.enrich.embed import embed_units
 from autorefactor.enrich.facets import attach_text_facets
-from autorefactor.enrich_queue import build_enrich_tasks, pending_enrich_count, save_enrich_tasks
+from autorefactor.enrich_queue import (
+    build_enrich_tasks,
+    pending_enrich_count,
+    save_enrich_tasks,
+)
 from autorefactor.extract import extract_workspace_cached
+from autorefactor.freshness import workspace_content_fingerprint, workspace_file_hashes
 from autorefactor.index.hierarchy import ensure_repo_units, filter_units
 from autorefactor.paths import write_run_identity
 from autorefactor.plan import plan_findings
-from autorefactor.plan.followups import attach_quality_followups
 from autorefactor.progress import ProgressCallback, noop_progress
 from autorefactor.providers import StubProvider, build_provider_from_config
 from autorefactor.providers.base import LLMProvider
-from autorefactor.queue import reconcile_queue, save_queue
-from autorefactor.report import estimate_metrics, generate_visuals, write_metrics_and_report
+from autorefactor.queue import reconcile_queue
+from autorefactor.report import (
+    estimate_metrics,
+    generate_visuals,
+    write_metrics_and_report,
+)
 from autorefactor.sensors.base import AnalysisContext
 from autorefactor.sensors.collapse import collapse_findings_by_unit_set
 from autorefactor.sensors.discovery import run_sensors
@@ -51,6 +66,30 @@ def build_provider(config: AutorefactorConfig) -> LLMProvider:
     return provider
 
 
+def _add_planner_advice(provider, changesets) -> None:
+    for start in range(0, len(changesets), 12):
+        batch = changesets[start:start + 12]
+        candidates = [
+            {"id": item.id, "title": item.title, "evidence": item.rationale,
+             "targets": [target.path for target in item.targets]}
+            for item in batch
+        ]
+        try:
+            response = provider.chat_json(
+                'Summarize supplied evidence or identify overlap in this batch. '
+                'Return {"advice":{"candidate_id":"brief advice"}}. Cite supplied paths or IDs.',
+                json.dumps(candidates),
+            )
+        except Exception as exc:  # noqa: BLE001
+            console.print(f"[yellow]Planner advice unavailable: {type(exc).__name__}[/yellow]")
+            return
+        advice = response.get("advice") if isinstance(response, dict) else None
+        if isinstance(advice, dict):
+            for item in batch:
+                if isinstance(note := advice.get(item.id), str) and note.strip():
+                    item.brief += f"\n\nPlanner advice: {note.strip()[:500]}"
+
+
 def run_analyze(
     config: AutorefactorConfig,
     progress: ProgressCallback | None = None,
@@ -65,6 +104,8 @@ def run_analyze(
     for sub in ("report", "queue", "evidence", "agenda", "enrich"):
         (layout.out_dir / sub).mkdir(parents=True, exist_ok=True)
 
+    analyzed_files = workspace_file_hashes(config.workspace)
+    analyzed_fingerprint = workspace_content_fingerprint(config.workspace, files=analyzed_files)
     store = open_store(layout)
     provider = build_provider(config)
     repos = config.discover_repos()
@@ -184,6 +225,7 @@ def run_analyze(
         workspace=config.workspace.resolve(),
         repos=repos,
         out_path=layout.out_dir / "index" / "coverage.json",
+        generate=False,
     )
     cov_files = len(getattr(coverage, "files", None) or [])
     report("coverage", 60, f"coverage files={cov_files}")
@@ -242,44 +284,25 @@ def run_analyze(
         f"findings={len(findings)} raw={len(raw_findings)} rejected={len(rejected)}",
     )
 
-    # Planning: HTTP chat uses real provider; agent/stub uses StubProvider heuristics
-    plan_provider: LLMProvider = provider
-    if chat_backend in {"agent", "stub"}:
-        plan_provider = StubProvider()
-        console.print("[yellow]Planning with heuristic stub (agent/sequential enrich queue)[/yellow]")
-
     report("plan", 80, f"agenda / planner findings={len(findings)}")
-    console.print("[bold]Planning agenda components...[/bold]")
-    confirmed, changesets, decisions, agenda = plan_findings(
-        findings,
-        units,
-        plan_provider,
-        concurrency=config.describe_concurrency if chat_backend == "http" else 1,
+    confirmed, changesets, _, agenda = plan_findings(
+        findings, units, None,
         max_component_size=max(1, int(config.max_plan_component_size or 8)),
     )
-    changesets = [cs for cs in changesets if cs.targets]
-    coverage_finding_count = sum(1 for f in findings if f.goal == AnalysisGoal.COVERAGE)
-    changesets = attach_quality_followups(
-        changesets,
-        units,
-        coverage=coverage,
-        coverage_threshold=float(getattr(config, "coverage_threshold", 80.0) or 80.0),
-        workspace=config.workspace,
-        repos=repos,
-        coverage_finding_count=coverage_finding_count,
-        describe_mode=mode,
-    )
+    if chat_backend == "http" and os.getenv("AUTOREFACTOR_PLANNER_ADVICE") == "1":
+        _add_planner_advice(provider, changesets)
+    if workspace_content_fingerprint(config.workspace) != analyzed_fingerprint:
+        store.close()
+        raise RuntimeError("The checkout changed during analysis. Run analyze again.")
     report("plan", 90, f"changesets={len(changesets)} confirmed={sum(1 for c in confirmed if c.valid)}")
-
-    reconcile_queue(config.workspace, layout.out_dir, changesets)
+    queue_path = reconcile_queue(config.workspace, layout.out_dir, changesets, files=analyzed_files)
     enrich_pending = 0
     if chat_backend == "agent":
-        # Always enqueue plan tasks; describe enrich only when mode=describe
         enrich_tasks = build_enrich_tasks(
             findings=findings,
             units=units,
             max_describe=int(config.max_enrich_describe or 40) if mode == "describe" else 0,
-            include_plan=True,
+            include_plan=False,
             max_plan_component_size=max(1, int(config.max_plan_component_size or 8)),
         )
         save_enrich_tasks(layout.out_dir, enrich_tasks)
@@ -309,7 +332,6 @@ def run_analyze(
         json.dumps(components_payload, indent=2), encoding="utf-8"
     )
 
-    queue_path = save_queue(layout.out_dir, changesets)
     console.print(f"[green]Wrote {len(changesets)} changesets → {queue_path}[/green]")
 
     quality_warnings = []
@@ -322,10 +344,8 @@ def run_analyze(
         quality_warnings.append(
             f"Dropped {len(rejected)} malformed findings (empty/unresolved targets only)."
         )
-    if chat_backend == "agent":
-        quality_warnings.append(
-            "Agent planning is pending. Use refactor to evaluate the findings."
-        )
+    for repo in coverage.repos_without_coverage if coverage else []:
+        quality_warnings.append(f"Coverage evidence unavailable for {repo}.")
 
     runtime = config.runtime_summary()
     metrics = estimate_metrics(
@@ -372,8 +392,6 @@ def run_analyze(
     if embed_backend == "none":
         embed_label = "none"
 
-    write_run_identity(layout.out_dir, config.workspace.resolve())
-
     manifest = RunManifest(
         created_at=utc_now_iso(),
         workspace=str(config.workspace.resolve()),
@@ -415,6 +433,7 @@ def run_analyze(
     )
     persist_sqlite_snapshot(layout, artifacts)
     store.close()
+    write_run_identity(layout.out_dir, config.workspace.resolve(), fingerprint=analyzed_fingerprint)
     report("done", 100, f"{len(changesets)} changesets enrich_pending={enrich_pending}")
     console.print(
         f"[green]Analyze complete → {layout.out_dir} "

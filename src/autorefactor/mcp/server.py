@@ -102,7 +102,10 @@ def _register_http_routes(mcp: Any) -> None:
                 data = await request.body()
             if not data:
                 return JSONResponse({"ok": False, "error": "empty body"}, status_code=400)
-            result = await run_in_threadpool(import_tar_gz, data, label=label, source=source)
+            result = await run_in_threadpool(
+                import_tar_gz, data, label=label, source=source,
+                expected_fingerprint=request.headers.get("x-workspace-fingerprint"),
+            )
             return JSONResponse(result)
         except Exception as exc:  # noqa: BLE001
             return JSONResponse({"ok": False, "error": str(exc)[:500]}, status_code=400)
@@ -264,7 +267,17 @@ def _register_http_routes(mcp: Any) -> None:
                 request=request,
                 allow_mutations=True,
             )
-        result = runs_api.apply_changeset_decision(slug, changeset_id, decision)
+        reason = body.get("reason", "")
+        revision = body.get("revision")
+        if not isinstance(reason, str) or (revision is not None and not isinstance(revision, str)):
+            return _json({"ok": False, "error": "Invalid review reason or revision."},
+                         status_code=400, request=request, allow_mutations=True)
+        if revision is not None and decision and not reason.strip():
+            return _json({"ok": False, "error": "Add a reason for your decision."},
+                         status_code=400, request=request, allow_mutations=True)
+        result = runs_api.apply_changeset_decision(
+            slug, changeset_id, decision, reason=reason, expected=revision,
+        )
         status = 200 if result.get("ok") else (
             404 if result.get("error") in {"not_found", "changeset_not_found"} else 400
         )

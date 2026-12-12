@@ -7,8 +7,11 @@ import re
 import shutil
 import subprocess
 import tarfile
+import tempfile
 import time
+from functools import wraps
 from pathlib import Path
+from threading import RLock
 from typing import BinaryIO
 
 from autorefactor.config import IGNORE_DIR_NAMES
@@ -16,6 +19,19 @@ from autorefactor.paths import autorefactor_home
 
 ACTIVE_NAME = "active"
 META_NAME = ".autorefactor-sync.json"
+
+
+_workspace_lock = RLock()
+
+
+def serialized_workspace(func):
+    @wraps(func)
+    def run(*args, **kwargs):
+        with _workspace_lock:
+            return func(*args, **kwargs)
+
+    return run
+
 
 
 def workspaces_root() -> Path:
@@ -378,23 +394,36 @@ def pack_workspace_tar_gz(root: Path, dest: BinaryIO | Path) -> dict:
     return {"root": str(root), "file_count": len(files), "files_sample": files[:20]}
 
 
+@serialized_workspace
 def _swap_staging_to_active(staging: Path, meta: dict) -> dict:
     active = active_workspace_dir()
-    if active.exists():
-        bak = workspaces_root() / f".old-{int(time.time())}"
-        active.rename(bak)
-        shutil.rmtree(bak, ignore_errors=True)
-    staging.rename(active)
-    file_count = sum(1 for p in active.rglob("*") if p.is_file() and p.name != META_NAME)
+    file_count = sum(1 for path in staging.rglob("*") if path.is_file() and path.name != META_NAME)
     payload = {
         "ok": True,
         "synced_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
         "file_count": file_count,
-        "root": str(active.resolve()),
+        "root": str(active),
         **meta,
     }
-    active_workspace_meta_path().write_text(json.dumps(payload, indent=2), encoding="utf-8")
+    (staging / META_NAME).write_text(json.dumps(payload, indent=2), encoding="utf-8")
+    backup = staging.with_name(staging.name + "-previous")
+    if active.exists():
+        active.rename(backup)
+    try:
+        staging.rename(active)
+    except OSError:
+        if backup.exists():
+            backup.rename(active)
+        raise
+    shutil.rmtree(backup, ignore_errors=True)
     return payload
+
+
+def mark_worker_verified(workspace: Path, meta: dict) -> None:
+    meta["verified_at"] = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+    tmp = workspace / (META_NAME + ".tmp")
+    tmp.write_text(json.dumps(meta, indent=2), encoding="utf-8")
+    tmp.replace(workspace / META_NAME)
 
 
 def import_tar_gz(
@@ -402,12 +431,12 @@ def import_tar_gz(
     *,
     label: str | None = None,
     source: str | None = None,
+    expected_fingerprint: str | None = None,
 ) -> dict:
     """Replace the active synced workspace with the contents of a tar.gz."""
-    staging = workspaces_root() / f".staging-{int(time.time())}"
-    if staging.exists():
-        shutil.rmtree(staging)
-    staging.mkdir(parents=True)
+    from autorefactor.freshness import workspace_content_fingerprint
+
+    staging = Path(tempfile.mkdtemp(prefix=".staging-", dir=workspaces_root()))
 
     try:
         with tarfile.open(fileobj=io.BytesIO(data), mode="r:gz") as tar:
@@ -421,10 +450,13 @@ def import_tar_gz(
             except TypeError:
                 tar.extractall(staging)
 
-        return _swap_staging_to_active(
-            staging,
-            {"label": label or ACTIVE_NAME, "source": source, "kind": "sync"},
-        )
+        fingerprint = workspace_content_fingerprint(staging)
+        if expected_fingerprint and fingerprint != expected_fingerprint:
+            raise RuntimeError("Uploaded snapshot differs from the host checkout. Retry sync.")
+        return _swap_staging_to_active(staging, {
+            "label": label or ACTIVE_NAME, "source": source, "kind": "sync",
+            "content_fingerprint": fingerprint,
+        })
     except Exception:
         shutil.rmtree(staging, ignore_errors=True)
         raise
@@ -590,7 +622,9 @@ def workspace_status() -> dict:
             meta = json.loads(meta_path.read_text(encoding="utf-8"))
         except json.JSONDecodeError:
             meta = {}
-    file_count = sum(1 for p in active.rglob("*") if p.is_file() and p.name != META_NAME)
+    file_count = meta.get("file_count")
+    if file_count is None:
+        file_count = sum(1 for p in active.rglob("*") if p.is_file() and p.name != META_NAME)
     return {
         "ok": True,
         "synced": file_count > 0,

@@ -178,9 +178,12 @@ def test_project_sticks_across_poll_and_queue_calls(
     )
     uploads = []
 
+    synced = {}
+
     def upload(root, **kwargs):
         uploads.append(root)
-        return {"ok": True}
+        synced.update(source=str(root), fingerprint=kwargs["fingerprint"])
+        return {"ok": True, "content_fingerprint": synced["fingerprint"]}
 
     def call(name, args, **kwargs):
         assert "path" not in args
@@ -191,7 +194,7 @@ def test_project_sticks_across_poll_and_queue_calls(
     monkeypatch.setattr(remote, "sync_workspace_http", upload)
     monkeypatch.setattr(remote, "call_remote_tool", call)
     monkeypatch.setattr(
-        remote, "_remote_workspace_identity", lambda: {"source": str(repo)}
+        remote, "_remote_workspace_identity", lambda: synced
     )
     assert remote.proxy_tool("analyze", {"path": str(repo)})["ok"]
     assert remote.proxy_tool("get_report")["ok"]

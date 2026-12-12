@@ -155,6 +155,7 @@ def enrich_coverage(
     workspace: Path,
     repos: list[Path],
     out_path: Path | None = None,
+    generate: bool = True,
 ) -> CoverageSnapshot:
     from autorefactor.enrich.coverage_parsers import load_coverage_snapshot
 
@@ -163,7 +164,7 @@ def enrich_coverage(
     except Exception:  # noqa: BLE001 — never fail analyze on coverage import
         snap = None
     generate_notes: list[str] = []
-    if snap is None or not snap.files:
+    if generate and (snap is None or not snap.files):
         from autorefactor.enrich.coverage_generate import try_generate_coverage_reports
 
         gen = try_generate_coverage_reports(workspace, repos)
@@ -237,7 +238,6 @@ class CoverageSensor:
             for repo in missing_repos:
                 repo_path = repo_paths.get(repo)
                 if repo_path is not None and coverage_tool_configured(repo_path):
-                    # Jacoco/Istanbul declared but XML not indexed — still queue ensure_tests.
                     prod = production_type_for_repo(ctx, repo)
                     if prod is None:
                         continue
@@ -249,8 +249,7 @@ class CoverageSensor:
                         title=f"Coverage tooling present but no indexed report for {repo}",
                         evidence=(
                             "JaCoCo/Istanbul is configured in the build but no coverage XML "
-                            "was indexed (eval copies omit target/). Queue characterization "
-                            "tests on production types before structural refactors."
+                            "was indexed. Measured coverage is unavailable for this repository."
                         ),
                         unit_ids=[prod.id],
                         action_hint=SuggestedAction.ENSURE_TESTS,

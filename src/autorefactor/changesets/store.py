@@ -1,15 +1,19 @@
 from __future__ import annotations
 
+import fcntl
 import json
 import re
+import tempfile
 from collections.abc import Callable
+from contextlib import contextmanager
+from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any
 
 from autorefactor.changesets.models import (
     Changeset,
     ChangesetStatus,
     NextChangesetResult,
+    QueueDecision,
 )
 from autorefactor.changesets.ranking import coverage_first_mode, prep_rank
 
@@ -359,6 +363,8 @@ def changeset_needs_hitl(
     decision = (changeset.user_decision or "").strip().lower()
     if decision == "proceed":
         return False, None
+    if changeset.disposition == "needs_approval":
+        return True, "agent_needs_approval"
     action = (changeset.action or "").strip().lower()
     if action == "ensure_tests":
         return False, None
@@ -399,78 +405,60 @@ def changeset_needs_hitl(
     return False, None
 
 
-_VALID_USER_DECISIONS = frozenset({"proceed", "skip", "blocked"})
+DECISION_STATUS = {
+    "implemented": ChangesetStatus.DONE,
+    "already_covered": ChangesetStatus.DONE,
+    "declined": ChangesetStatus.SKIPPED,
+    "deferred": ChangesetStatus.BLOCKED,
+    "needs_approval": ChangesetStatus.PENDING,
+    "ready": ChangesetStatus.IN_PROGRESS,
+    "approved": ChangesetStatus.PENDING,
+    "reset": ChangesetStatus.PENDING,
+}
+USER_DECISION = {"approved": "proceed", "declined": "skip", "deferred": "blocked"}
+
+
+def record_decision(
+    history: list[QueueDecision], item: Changeset, disposition: str, actor: str,
+    reason: str, evidence: list[str], *, gate: str | None = None,
+) -> None:
+    history.append(QueueDecision(
+        item_id=item.id, finding_key=item.finding_key, disposition=disposition,
+        actor=actor, at=datetime.now(UTC).isoformat(), reason=reason,
+        evidence=evidence, files=item.evidence_files, test_inventory=item.test_inventory,
+        legacy_fingerprint=item.target_fingerprint if not item.evidence_files else None,
+        gate=gate,
+    ))
+    item.status = DECISION_STATUS[disposition]
+    item.disposition = disposition
+    item.notes = reason
+    item.review_evidence = evidence
+    item.user_decision = USER_DECISION.get(disposition) if actor == "user" else None
+    item.reopened = None
 
 
 def set_user_decision(
-    out_dir: Path,
-    changeset_id: str,
-    decision: str | None,
+    out_dir: Path, changeset_id: str, decision: str | None, *,
+    reason: str = "", evidence: list[str] | None = None, expected: str | None = None,
 ) -> Changeset:
-    """Persist a UI review decision (decide now, agent executes later).
+    from autorefactor.queue import finding_key, queue_store, review_revision
 
-    ``proceed`` — keep pending, agent auto_proceeds.
-    ``skip`` / ``blocked`` — mark status accordingly.
-    ``None`` — undo approve (clear decision; restore pending if was skipped/blocked by UI).
-    """
-    from autorefactor.queue import load_queue, save_queue
-
-    items = load_queue(out_dir)
-    found: Changeset | None = None
-    idx = -1
-    for i, item in enumerate(items):
-        if item.id == changeset_id:
-            found = item
-            idx = i
-            break
-    if found is None:
-        raise KeyError(f"changeset not found: {changeset_id}")
-
-    if decision is None or decision == "":
-        updates: dict[str, Any] = {"user_decision": None}
-        # Undo: if UI skip/blocked left a terminal status, reopen for review.
-        if found.user_decision in {"skip", "blocked"} and found.status in {
-            ChangesetStatus.SKIPPED,
-            ChangesetStatus.BLOCKED,
-        }:
-            updates["status"] = ChangesetStatus.PENDING
-            if (found.notes or "").startswith("UI review:"):
-                updates["notes"] = ""
-        updated = found.model_copy(update=updates)
-    else:
-        norm = str(decision).strip().lower()
-        if norm not in _VALID_USER_DECISIONS:
-            raise ValueError(f"invalid decision: {decision}")
-        if norm == "proceed":
-            updated = found.model_copy(
-                update={
-                    "user_decision": "proceed",
-                    "status": ChangesetStatus.PENDING
-                    if found.status
-                    in {ChangesetStatus.SKIPPED, ChangesetStatus.BLOCKED}
-                    else found.status,
-                    "notes": "UI review: approved — agent should apply when executing queue",
-                }
-            )
-        elif norm == "skip":
-            updated = found.model_copy(
-                update={
-                    "user_decision": "skip",
-                    "status": ChangesetStatus.SKIPPED,
-                    "notes": "UI review: skipped",
-                }
-            )
-        else:
-            updated = found.model_copy(
-                update={
-                    "user_decision": "blocked",
-                    "status": ChangesetStatus.BLOCKED,
-                    "notes": "UI review: blocked",
-                }
-            )
-    items[idx] = updated
-    save_queue(out_dir, items)
-    return updated
+    actions = {value: key for key, value in USER_DECISION.items()}
+    actions[None] = actions[""] = "reset"
+    if decision not in actions:
+        raise ValueError(f"invalid decision: {decision}")
+    with queue_store(out_dir).transaction() as (items, history):
+        item = next((row for row in items if row.id == changeset_id), None)
+        if item is None:
+            raise KeyError(f"changeset not found: {changeset_id}")
+        if expected is not None and review_revision(item) != expected:
+            raise ValueError("This item changed. Reload the queue and review it again.")
+        if item.status in {ChangesetStatus.IN_PROGRESS, ChangesetStatus.DONE}:
+            raise ValueError("This item is assigned or completed.")
+        item.finding_key = item.finding_key or finding_key(item, legacy=True)
+        record_decision(history, item, actions[decision], "user",
+                        reason.strip() or item.notes, evidence or item.review_evidence)
+    return item
 
 
 def hitl_questions_for_reason(
@@ -588,22 +576,44 @@ class ChangesetStore:
         self.path = path
         self.path.parent.mkdir(parents=True, exist_ok=True)
 
-    def load(self) -> list[Changeset]:
+    def _read(self) -> tuple[list[Changeset], list[QueueDecision]]:
         if not self.path.exists():
-            return []
+            return [], []
         raw = json.loads(self.path.read_text(encoding="utf-8"))
         if isinstance(raw, list):
-            items = raw
-        else:
-            items = raw.get("changesets", [])
-        return [Changeset.model_validate(item) for item in items]
+            raw = {"changesets": raw}
+        return (
+            [Changeset.model_validate(item) for item in raw.get("changesets", [])],
+            [QueueDecision.model_validate(row) for row in raw.get("history", [])],
+        )
+
+    def load(self) -> list[Changeset]:
+        return self._read()[0]
+
+    @contextmanager
+    def transaction(self):
+        with self.path.with_suffix(".lock").open("a") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            items, history = self._read()
+            yield items, history
+            payload = {
+                "changesets": [apply_confidence_gates(c).model_dump(mode="json") for c in items],
+                "history": [row.model_dump(mode="json") for row in history],
+            }
+            with tempfile.NamedTemporaryFile(
+                dir=self.path.parent, mode="w", encoding="utf-8", delete=False,
+            ) as output:
+                tmp = Path(output.name)
+                try:
+                    json.dump(payload, output, indent=2)
+                    output.close()
+                    tmp.replace(self.path)
+                finally:
+                    tmp.unlink(missing_ok=True)
 
     def save(self, changesets: list[Changeset]) -> None:
-        gated = [apply_confidence_gates(c) for c in changesets]
-        payload = {
-            "changesets": [c.model_dump(mode="json") for c in gated],
-        }
-        self.path.write_text(json.dumps(payload, indent=2), encoding="utf-8")
+        with self.transaction() as (items, _):
+            items[:] = changesets
 
     def list(self) -> list[Changeset]:
         return self.load()
@@ -618,18 +628,25 @@ class ChangesetStore:
         self, changeset_id: str, status: ChangesetStatus | str, notes: str = "",
         *, fingerprint: str | None = None,
     ) -> Changeset:
-        items = self.load()
-        status_enum = ChangesetStatus(status) if isinstance(status, str) else status
-        for idx, item in enumerate(items):
-            if item.id == changeset_id:
-                updated = item.model_copy(
-                    update={"status": status_enum, "notes": notes or item.notes,
-                            "target_fingerprint": fingerprint or item.target_fingerprint}
-                )
-                items[idx] = updated
-                self.save(items)
-                return updated
-        raise KeyError(f"changeset not found: {changeset_id}")
+        status = ChangesetStatus(status)
+        outcomes = {
+            ChangesetStatus.DONE: "implemented",
+            ChangesetStatus.SKIPPED: "declined",
+            ChangesetStatus.BLOCKED: "deferred",
+            ChangesetStatus.PENDING: "reset",
+        }
+        with self.transaction() as (items, history):
+            item = next((row for row in items if row.id == changeset_id), None)
+            if item is None:
+                raise KeyError(f"changeset not found: {changeset_id}")
+            item.target_fingerprint = fingerprint or item.target_fingerprint
+            if status in outcomes:
+                record_decision(history, item, outcomes[status], "cli",
+                                notes or item.notes, item.review_evidence)
+            else:
+                item.status = status
+                item.notes = notes or item.notes
+        return item
 
     @staticmethod
     def _sort_pending_key(c: Changeset, cov_first: bool, prerequisites: set[str]) -> tuple:
@@ -651,8 +668,9 @@ class ChangesetStore:
     def next_pending(
         self, *, min_confidence: float = 0.0,
         unresolved: Callable[[Changeset], bool] | None = None,
+        items: list[Changeset] | None = None,
     ) -> NextChangesetResult:
-        items = self.load()
+        items = self.load() if items is None else items
         pending = [
             c
             for c in items
@@ -663,17 +681,22 @@ class ChangesetStore:
         ids_done = {c.id for c in items if c.status == ChangesetStatus.DONE}
         cov_first = coverage_first_mode(items)
         prerequisites = {dep for item in pending for dep in item.depends_on}
+        pending = [c for c in pending if not c.metrics_delta.get("test_behavior") or c.id in prerequisites]
+        if not pending:
+            return NextChangesetResult(done=True)
         pending.sort(key=lambda c: self._sort_pending_key(c, cov_first, prerequisites))
         review = None
         for chosen in pending:
             if not self._deps_satisfied(chosen, ids_done):
                 continue
+            if chosen.status == ChangesetStatus.IN_PROGRESS and chosen.disposition == "ready":
+                return NextChangesetResult(changeset=chosen)
             needs, reason = changeset_needs_hitl(chosen, min_confidence, queue=items)
             if not needs and unresolved and unresolved(chosen):
                 needs, reason = True, "units_unresolved"
             if not needs:
                 return NextChangesetResult(changeset=chosen)
-            if review is None:
+            if review is None or review[1] == "agent_needs_approval":
                 review = chosen, reason
         if review is None:
             chosen = pending[0]

@@ -42,7 +42,7 @@ def test_demo_workspace_queue_quality(tmp_path: Path) -> None:
     assert_queue_quality(out)
 
 
-def test_missing_coverage_queued(tmp_path: Path) -> None:
+def test_missing_coverage_reported_without_test_queue_entries(tmp_path: Path) -> None:
     from autorefactor.config import AutorefactorConfig
     from autorefactor.engine import run_analyze
 
@@ -61,8 +61,8 @@ def test_missing_coverage_queued(tmp_path: Path) -> None:
     assert artifacts.coverage.source == "missing"
     queue = json.loads((out / "queue" / "changesets.json").read_text(encoding="utf-8"))
     ensure = [c for c in queue["changesets"] if c.get("action") == "ensure_tests"]
-    assert ensure
-    assert all(c.get("targets") for c in ensure)
+    assert not ensure
+    assert artifacts.coverage.repos_without_coverage
 
 
 def test_no_artificial_queue_cap() -> None:
