@@ -1,10 +1,14 @@
 from __future__ import annotations
 
+import pytest
+
+from autorefactor.changesets.models import Changeset, ChangesetTarget
 from autorefactor.domain import (
     AnalysisGoal,
     CodeSpan,
     CodeUnit,
     ConfirmedFinding,
+    CoverageFileStat,
     CoverageSnapshot,
     Finding,
     Severity,
@@ -12,6 +16,7 @@ from autorefactor.domain import (
     UnitKind,
     content_hash,
 )
+from autorefactor.plan.followups import attach_quality_followups
 from autorefactor.testing.gaps import (
     find_test_gaps,
     is_coverage_padding_path,
@@ -37,6 +42,65 @@ def _java_unit(
         content_hash=content_hash(uid),
         span=CodeSpan(start_line=1, end_line=10),
     )
+
+
+def _ts_unit(uid: str, path: str, name: str, kind: UnitKind = UnitKind.FUNCTION) -> CodeUnit:
+    return CodeUnit(
+        id=uid,
+        repo="active",
+        path=path,
+        qualified_name=name,
+        kind=kind,
+        language="typescript",
+        source_snippet="",
+        content_hash=content_hash(uid),
+    )
+
+
+@pytest.mark.parametrize("kind", [UnitKind.FUNCTION, UnitKind.FILE, UnitKind.MODULE])
+@pytest.mark.parametrize("percent", [10.0, 100.0])
+def test_structural_test_prerequisites_stay_in_target_scope(kind: UnitKind, percent: float) -> None:
+    path = "packages/incentives/src/claims.ts"
+    prod = _ts_unit("claims", path, "packages.incentives.src.claims.uniqueSorted")
+    probe = _ts_unit("probe", "dev/eval/or-hitl-prompt-probe.ts", "dev.eval.or-hitl-prompt-probe.incentive")
+    same_basename = _ts_unit("other", "packages/legacy/src/claims.ts", "packages.legacy.src.claims.uniqueSorted")
+    target = prod if kind == UnitKind.FUNCTION else _ts_unit("scope", path, path, kind)
+    parent = Changeset(
+        id="split-claims",
+        action="split",
+        title="Split packages.incentives.src.claims.uniqueSorted",
+        rationale="IncentivesPanel needs stable sorting",
+        brief="The prompt probe `dev.eval.or-hitl-prompt-probe.incentive` is a fixture.",
+        confidence=0.99,
+        targets=[ChangesetTarget(repo=target.repo, path=path, unit_id=target.id, symbol=target.qualified_name)],
+    )
+    coverage = CoverageSnapshot(
+        source="istanbul",
+        files=[CoverageFileStat(path=path, covered_lines=int(percent / 10), total_lines=10, percent=percent)],
+    )
+    units = [probe, same_basename, prod] if target is prod else [probe, same_basename, prod, target]
+    planned = attach_quality_followups([parent], units, coverage=coverage, doc_gaps=[])
+    prerequisites = [item for item in planned if item.action == "ensure_tests"]
+    dependencies = next(item.depends_on for item in planned if item.id == parent.id)
+    assert dependencies == [item.id for item in prerequisites]
+    assert [t.unit_id for item in prerequisites for t in item.targets] == ([prod.id] if percent < 80 else [])
+
+
+def test_resolve_file_with_no_production_descendants_omits_prep() -> None:
+    empty = _ts_unit("empty", "packages/incentives/src/claims.ts", "claims", UnitKind.FILE)
+    unrelated = _ts_unit("other", "packages/legacy/src/claims.ts", "packages.legacy.src.claims.uniqueSorted")
+    root = _ts_unit("repo", ".", "active", UnitKind.REPO)
+    units = [empty, unrelated, root]
+    assert resolve_production_units_for_ensure_tests([empty, root], units) == []
+    assert resolve_production_units_for_ensure_tests([root], units, repo_coverage=True) == [unrelated]
+
+
+def test_test_unit_remaps_to_source_in_its_package() -> None:
+    test = _ts_unit("test", "packages/incentives/src/claims.spec.ts", "test", UnitKind.FILE)
+    prod = _ts_unit("claims", "packages/incentives/src/claims.ts", "packages.incentives.src.claims.uniqueSorted")
+    unrelated = _ts_unit("other", "packages/legacy/src/claims.ts", "packages.legacy.src.claims.uniqueSorted")
+    assert resolve_production_units_for_ensure_tests([test], [test, unrelated, prod]) == [prod]
+    assert resolve_production_units_for_ensure_tests([test], [test, unrelated]) == []
 
 
 def test_is_coverage_padding_path_detects_bonus_model_coverage_test() -> None:
@@ -103,6 +167,7 @@ def test_resolve_production_units_prefers_low_coverage_main_sources() -> None:
         [low, padding],
         coverage=coverage,
         evidence_text="PamBonusClientImpl retrieveBonus error branch",
+        prep_kind="coverage_padding",
     )
     assert resolved
     assert resolved[0].path == low.path

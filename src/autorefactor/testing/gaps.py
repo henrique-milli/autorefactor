@@ -4,6 +4,7 @@ import re
 from collections import defaultdict
 from pathlib import Path
 
+from autorefactor.coverage_paths import strip_repo_prefix
 from autorefactor.domain import CoverageSnapshot
 from autorefactor.models import CodeUnit, ConfirmedFinding, TestGap, UnitKind
 from autorefactor.testing.inventory import looks_like_test_path
@@ -21,7 +22,6 @@ _MOCK_INJECT = re.compile(
     re.MULTILINE,
 )
 _TEST_CLASS_PRODUCTION = re.compile(r"class\s+(\w+?)(?:Test|IT|Tests)\b")
-_MOCK_ONLY_EVIDENCE = re.compile(r"webmvctest|mockito|mock-only|mock only", re.IGNORECASE)
 _DEFAULT_PRODUCTION_LIMIT = 3
 _MOCK_ONLY_PRODUCTION_LIMIT = 8
 
@@ -126,39 +126,53 @@ def index_production_units_by_repo(all_units: list[CodeUnit]) -> dict[str, list[
 
 
 def _pick_production_units(
-    repo: str,
-    all_units: list[CodeUnit],
+    candidates: list[CodeUnit],
     *,
     coverage: CoverageSnapshot | None,
-    padding_path: str | None = None,
-    limit: int = 3,
-    production_by_repo: dict[str, list[CodeUnit]] | None = None,
+    limit: int,
 ) -> list[CodeUnit]:
-    """Highest-priority uncovered production units for a repo (or padding sibling)."""
-    if production_by_repo is not None:
-        candidates = list(production_by_repo.get(repo) or [])
-    else:
-        candidates = [
-            u
-            for u in all_units
-            if u.repo == repo and _is_production_unit(u) and not _is_trivial_production_unit(u)
-        ]
-    if padding_path:
-        stem = _production_class_stem_from_padding(padding_path)
-        if stem:
-            related = [
-                u
-                for u in candidates
-                if stem.lower() in Path(u.path.replace("\\", "/")).stem.lower()
-                or stem.lower() in u.qualified_name.rsplit(".", 1)[-1].lower()
-            ]
-            if related:
-                candidates = related
+    """Rank eligible sources for a file or explicit coverage remap."""
     ranked = sorted(
         candidates,
         key=lambda u: (-_production_priority(u, coverage), u.qualified_name),
     )
     return ranked[:limit]
+
+
+def _sources_for_test_unit(
+    test: CodeUnit,
+    candidates: list[CodeUnit],
+    evidence_refs: set[str],
+) -> list[CodeUnit]:
+    path = Path(strip_repo_prefix(test.path, test.repo))
+    expected_source = None
+    if path.suffix in {".java", ".kt"}:
+        stem = _production_class_stem_from_padding(path.as_posix())
+        if stem and "/src/test/" in f"/{path}":
+            source = f"/{path.with_stem(stem)}".replace("/src/test/", "/src/main/", 1)
+            expected_source = source[1:]
+    elif path.suffix in {".ts", ".tsx", ".js", ".jsx"}:
+        stem, _, qualifier = path.stem.rpartition(".")
+        if qualifier in {"test", "spec"} and stem:
+            parent = path.parent
+            if parent.name == "__tests__":
+                parent = parent.parent
+            expected_source = (parent / f"{stem}{path.suffix}").as_posix()
+
+    matched = [
+        unit for unit in candidates
+        if strip_repo_prefix(unit.path, unit.repo) == expected_source
+        or strip_repo_prefix(suggested_test_path(unit), unit.repo) == path.as_posix()
+    ]
+    if matched:
+        return matched
+
+    # Test-quality evidence can carry an explicit `module.symbol` reference.
+    by_name: dict[str, list[CodeUnit]] = defaultdict(list)
+    for unit in candidates:
+        if unit.qualified_name in evidence_refs:
+            by_name[unit.qualified_name].append(unit)
+    return [matches[0] for matches in by_name.values() if len(matches) == 1]
 
 
 def _production_stems_from_mock_tests(repo: str, all_units: list[CodeUnit]) -> set[str]:
@@ -183,36 +197,6 @@ def _production_stems_from_mock_tests(repo: str, all_units: list[CodeUnit]) -> s
     return stems
 
 
-def _units_for_mock_test_stems(
-    repo: str,
-    stems: set[str],
-    all_units: list[CodeUnit],
-    *,
-    coverage: CoverageSnapshot | None,
-    limit: int,
-    production_by_repo: dict[str, list[CodeUnit]] | None = None,
-) -> list[CodeUnit]:
-    if not stems:
-        return []
-    pool = (
-        production_by_repo.get(repo) or []
-        if production_by_repo is not None
-        else [
-            u
-            for u in all_units
-            if u.repo == repo and _is_production_unit(u) and not _is_trivial_production_unit(u)
-        ]
-    )
-    matches = [
-        u for u in pool if u.qualified_name.rsplit(".", 1)[-1] in stems
-    ]
-    ranked = sorted(
-        matches,
-        key=lambda u: (-_production_priority(u, coverage), u.qualified_name),
-    )
-    return ranked[:limit]
-
-
 def resolve_production_units_for_ensure_tests(
     target_units: list[CodeUnit],
     all_units: list[CodeUnit],
@@ -220,18 +204,15 @@ def resolve_production_units_for_ensure_tests(
     coverage: CoverageSnapshot | None = None,
     evidence_text: str = "",
     prep_kind: str = "",
+    repo_coverage: bool = False,
     limit: int | None = None,
     production_by_repo: dict[str, list[CodeUnit]] | None = None,
 ) -> list[CodeUnit]:
-    """Map test/padding targets to concrete production FUNCTION/TYPE units."""
+    """Resolve production coverage within target scope or an explicit test remap."""
     resolved: list[CodeUnit] = []
     seen: set[str] = set()
-    evidence_lower = (evidence_text or "").lower()
-    mock_only = (
-        prep_kind == "java_mock_only"
-        or bool(_MOCK_ONLY_EVIDENCE.search(evidence_text or ""))
-        or any(_is_repo_placeholder(u) for u in target_units)
-    )
+    mock_only = prep_kind == "java_mock_only"
+    repo_wide = repo_coverage or prep_kind in {"java_mock_only", "coverage_padding", "coverage_estimated"}
     pick_limit = limit if limit is not None else (
         _MOCK_ONLY_PRODUCTION_LIMIT if mock_only else _DEFAULT_PRODUCTION_LIMIT
     )
@@ -245,57 +226,34 @@ def resolve_production_units_for_ensure_tests(
         seen.add(unit.id)
         resolved.append(unit)
 
-    if mock_only:
-        for repo in {u.repo for u in target_units}:
-            stems = _production_stems_from_mock_tests(repo, all_units)
-            for prod in _units_for_mock_test_stems(
-                repo,
-                stems,
-                all_units,
-                coverage=coverage,
-                limit=pick_limit,
-                production_by_repo=prod_index,
-            ):
-                _add(prod)
-
+    evidence_refs = {ref for ref in evidence_text.split("`")[1::2] if "." in ref}
     for unit in target_units:
         if _is_production_unit(unit):
             _add(unit)
+    for unit in target_units:
+        if _is_production_unit(unit):
             continue
-        if is_test_target_unit(unit):
-            for prod in _pick_production_units(
-                unit.repo,
-                all_units,
-                coverage=coverage,
-                padding_path=unit.path,
-                limit=pick_limit,
-                production_by_repo=prod_index,
-            ):
-                _add(prod)
-
-    # Evidence scan: only production units in target repos (never full workspace × N).
-    if evidence_lower and len(resolved) < pick_limit:
-        repos = {u.repo for u in target_units}
-        for repo in repos:
-            for u in prod_index.get(repo) or []:
-                if len(resolved) >= pick_limit:
-                    break
-                qn = u.qualified_name.lower()
-                simple = u.qualified_name.rsplit(".", 1)[-1].lower()
-                if qn in evidence_lower or (len(simple) > 8 and simple in evidence_lower):
-                    _add(u)
-
-    if not resolved:
-        repos = {u.repo for u in target_units}
-        for repo in repos:
-            for prod in _pick_production_units(
-                repo,
-                all_units,
-                coverage=coverage,
-                limit=pick_limit,
-                production_by_repo=prod_index,
-            ):
-                _add(prod)
+        pool = prod_index.get(unit.repo) or []
+        if _is_repo_placeholder(unit):
+            if not repo_wide:
+                continue
+            candidates = pool
+            if mock_only:
+                stems = _production_stems_from_mock_tests(unit.repo, all_units)
+                candidates = [
+                    prod for prod in pool if prod.qualified_name.rsplit(".", 1)[-1] in stems
+                ] or pool
+        elif is_test_target_unit(unit):
+            candidates = _sources_for_test_unit(unit, pool, evidence_refs)
+            if not candidates and prep_kind == "coverage_padding":
+                candidates = pool
+        elif unit.kind in {UnitKind.FILE, UnitKind.MODULE}:
+            path = strip_repo_prefix(unit.path, unit.repo)
+            candidates = [prod for prod in pool if strip_repo_prefix(prod.path, prod.repo) == path]
+        else:
+            continue
+        for prod in _pick_production_units(candidates, coverage=coverage, limit=pick_limit):
+            _add(prod)
 
     return resolved[:pick_limit]
 
@@ -455,6 +413,7 @@ def find_test_gaps(
                     list(by_id.values()),
                     coverage=coverage,
                     evidence_text=finding.finding.evidence or "",
+                    prep_kind=str(finding.finding.metadata.get("kind") or ""),
                 )
                 if not prod:
                     continue

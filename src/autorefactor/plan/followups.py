@@ -192,13 +192,14 @@ def _remap_primary_ensure_tests(
         evidence = " ".join(
             filter(None, [cs.rationale or "", cs.brief or "", cs.title or ""])
         )
-        prep_kind = str((cs.metrics_delta or {}).get("kind") or "")
+        metrics = cs.metrics_delta or {}
         remapped = resolve_production_units_for_ensure_tests(
             target_units,
             units,
             coverage=coverage,
             evidence_text=evidence,
-            prep_kind=prep_kind,
+            prep_kind=str(metrics.get("kind") or ""),
+            repo_coverage=metrics.get("goal") == "coverage",
             production_by_repo=production_by_repo,
         )
         if draft:
