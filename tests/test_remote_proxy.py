@@ -189,7 +189,7 @@ def test_project_sticks_across_poll_and_queue_calls(
         assert "path" not in args
         if name != "workspace_status":
             assert args["workspace"] == "active"
-        return {"ok": True, "source": str(repo), "label": repo.name}
+        return {"ok": True, "job_id": "1", "source": str(repo), "label": repo.name}
 
     monkeypatch.setattr(remote, "sync_workspace_http", upload)
     monkeypatch.setattr(remote, "call_remote_tool", call)
@@ -197,6 +197,9 @@ def test_project_sticks_across_poll_and_queue_calls(
         remote, "_remote_workspace_identity", lambda: synced
     )
     assert remote.proxy_tool("analyze", {"path": str(repo)})["ok"]
+    assert remote.proxy_tool("analyze", {"path": str(repo)})["ok"]
+    mismatch = remote.proxy_tool("refactor", {"job_id": "1", "item_id": "x", "path": str(tmp_path)})
+    assert mismatch["error"] == "workspace_mismatch"
     assert remote.proxy_tool("get_report")["ok"]
     (repo / "new.py").write_text("x = 1")
     assert remote.proxy_tool("get_progress", {"job_id": "1"})["ok"]
@@ -317,3 +320,11 @@ def test_proxy_playbook_and_status_skip_sync(tmp_path: Path, monkeypatch) -> Non
 
     reset_proxy_state()
     monkeypatch.delenv("AUTOREFACTOR_REMOTE_URL", raising=False)
+
+
+def test_resume_never_uploads_cwd_after_restart(monkeypatch):
+    reset_proxy_state()
+    monkeypatch.delenv("AUTOREFACTOR_MCP_WORKSPACE", raising=False)
+    monkeypatch.setattr("autorefactor.mcp.remote.ensure_remote_workspace", lambda **kw: pytest.fail("upload"))
+    result = proxy_tool("refactor", {"job_id": "old", "item_id": "i", "outcome": "done"})
+    assert result["error"] == "sync_path_required"

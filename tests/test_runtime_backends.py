@@ -207,7 +207,8 @@ def test_playbook_axes(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     assert book.get("setup_hint") is None or book["needs_setup"] is False
 
 
-def test_mcp_instructions_contain_workflow() -> None:
+def test_mcp_instructions_contain_workflow(monkeypatch) -> None:
+    monkeypatch.delenv("AUTOREFACTOR_REMOTE_URL", raising=False)
     from autorefactor.mcp.guidance import build_agent_guidance, format_mcp_instructions
 
     guidance = build_agent_guidance(_cfg().apply_backend_defaults())

@@ -126,8 +126,8 @@ def test_embed_units_parallel_preserves_order_and_stats(tmp_path: Path) -> None:
         stats=stats,
     )
     assert stats["embed_cache_misses"] == 12
-    assert stats["embed_jobs_total"] == 12
-    assert stats["embed_batches_sent"] == 6
+    assert stats["embed_jobs_total"] == 6
+    assert stats["embed_batches_sent"] == 3
     assert stats["embed_concurrency"] == 3
     assert [u.embedding for u in out] == [[float(i), 0.0] for i in range(6)]
 

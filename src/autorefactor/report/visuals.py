@@ -7,6 +7,7 @@ import numpy as np
 from autorefactor.changesets.models import Changeset
 from autorefactor.index.hierarchy import simple_name
 from autorefactor.models import CodeUnit
+from autorefactor.report.projection import build_projection_payload, save_projection
 from autorefactor.report.roi import enrich_changeset_rows
 
 _KIND_COLORS = {
@@ -23,51 +24,21 @@ def write_embedding_projection(
     changesets: list[Changeset],
     agenda: object | None = None,
 ) -> str | None:
-    vectors = []
-    meta: list[CodeUnit] = []
-    for unit in units:
-        if not unit.embedding:
-            continue
-        if unit.kind.value not in {"function", "type"}:
-            continue
-        vectors.append(unit.embedding)
-        meta.append(unit)
-    if len(vectors) < 5:
+    return _draw_projection(path, build_projection_payload(units, changesets), units, changesets, agenda)
+
+
+def _draw_projection(
+    path: Path, projection: dict | None, units: list[CodeUnit],
+    changesets: list[Changeset], agenda: object | None,
+) -> str | None:
+    if not projection:
+        path.unlink(missing_ok=True)
         return None
-
-    highlight_ids = {
-        t.unit_id
-        for cs in changesets
-        for t in cs.targets
-        if t.unit_id
-    }
-
-    # t-SNE is roughly O(n²); subsample large maps so multi-repo analyze finishes.
-    _MAX_POINTS = 2500
-    if len(vectors) > _MAX_POINTS:
-        rng = np.random.default_rng(42)
-        prefer = [i for i, u in enumerate(meta) if u.id in highlight_ids]
-        rest = [i for i in range(len(meta)) if i not in set(prefer)]
-        need = max(0, _MAX_POINTS - len(prefer))
-        if need and rest:
-            pick_rest = rng.choice(rest, size=min(need, len(rest)), replace=False).tolist()
-        else:
-            pick_rest = []
-        keep = sorted((prefer + pick_rest)[:_MAX_POINTS])
-        vectors = [vectors[i] for i in keep]
-        meta = [meta[i] for i in keep]
-
-    from sklearn.manifold import TSNE
-
-    matrix = np.array(vectors, dtype=np.float32)
-    perplexity = max(2, min(30, len(vectors) - 1))
-    coords = TSNE(
-        n_components=2,
-        perplexity=perplexity,
-        init="random",
-        learning_rate="auto",
-        random_state=42,
-    ).fit_transform(matrix)
+    by_id = {u.id: u for u in units}
+    points = projection["points"]
+    meta = [by_id[p["unit_id"]] for p in points]
+    highlight_ids = {p["unit_id"] for p in points if p["on_queue"]}
+    coords = np.array([(p["x"], p["y"]) for p in points])
 
     import matplotlib
 
@@ -171,7 +142,7 @@ def write_embedding_projection(
         )
 
     ax.set_title(
-        "Units (function/type) — t-SNE; ★ = queue; red lines = clone-pair edges"
+        "Unit embeddings · ★ queue targets · red lines connect pairs"
     )
     handles, labels = ax.get_legend_handles_labels()
     if edge_drawn:
@@ -337,8 +308,9 @@ def generate_visuals(
 ) -> list[str]:
     visuals_dir.mkdir(parents=True, exist_ok=True)
     paths: list[str] = []
-    emb = write_embedding_projection(
-        visuals_dir / "embeddings_tsne.png", units, changesets, agenda=agenda
+    projection = build_projection_payload(units, changesets)
+    emb = _draw_projection(
+        visuals_dir / "embeddings.png", projection, units, changesets, agenda
     )
     if emb:
         paths.append(emb)
@@ -370,7 +342,5 @@ def generate_visuals(
 
     # Interactive map payload (JSON next to visuals/)
     dest = report_dir if report_dir is not None else visuals_dir.parent
-    from autorefactor.report.projection import write_projection_artifacts
-
-    write_projection_artifacts(dest, units, changesets, agenda=agenda)
+    save_projection(dest, projection, changesets, agenda)
     return paths

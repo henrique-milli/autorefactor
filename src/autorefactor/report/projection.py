@@ -223,8 +223,13 @@ def write_projection_artifacts(
     agenda: object | None = None,
 ) -> dict[str, str | None]:
     """Write ``projection.json`` and ``graph.json`` under ``report_dir``."""
+    return save_projection(report_dir, build_projection_payload(units, changesets), changesets, agenda)
+
+
+def save_projection(
+    report_dir: Path, projection: dict | None, changesets: list[Changeset], agenda: object | None,
+) -> dict[str, str | None]:
     report_dir.mkdir(parents=True, exist_ok=True)
-    projection = build_projection_payload(units, changesets)
     graph = build_graph_payload(changesets, agenda=agenda)
 
     proj_path = report_dir / "projection.json"
@@ -233,5 +238,7 @@ def write_projection_artifacts(
     if projection is not None:
         proj_path.write_text(json.dumps(projection, indent=2), encoding="utf-8")
         out_proj = str(proj_path)
+    else:
+        proj_path.unlink(missing_ok=True)
     graph_path.write_text(json.dumps(graph, indent=2), encoding="utf-8")
     return {"projection": out_proj, "graph": str(graph_path)}

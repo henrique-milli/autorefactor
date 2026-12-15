@@ -22,6 +22,7 @@ _proxy_lock = threading.Lock()
 _session_id: str | None = None
 _req_id = 0
 _last_sync_root: Path | None = None
+_job_roots: dict[str, Path] = {}
 
 
 class SyncRootError(RuntimeError):
@@ -368,17 +369,23 @@ def _proxy_tool(name: str, args: dict[str, Any]) -> Any:
         return call_remote_tool(name, args, timeout=timeout)
 
     try:
-        root = _resolve_proxy_local_root(args)
-        meta = ensure_remote_workspace(
-            path=str(root),
-            force=name == "analyze",
-        )
+        if name == "refactor" and (job_id := args.get("job_id")):
+            bound = _job_roots.get(job_id)
+            explicit = _extract_sync_path(args)
+            if bound and explicit and resolve_sync_root(explicit) != bound:
+                return {"ok": False, "error": "workspace_mismatch"}
+            if not bound and not explicit and not os.getenv("AUTOREFACTOR_MCP_WORKSPACE"):
+                raise SyncRootError("Repeat refactor with the job ID and original project path.")
+            root = bound or resolve_sync_root(explicit)
+        else:
+            root = _resolve_proxy_local_root(args)
+        meta = ensure_remote_workspace(path=str(root))
     except SyncRootError as exc:
         return {
             "ok": False,
             "error": "sync_path_required",
             "detail": str(exc),
-            "next_step": "Call analyze(path='/absolute/path/to/project').",
+            "next_step": "Repeat the call with path set to the absolute project directory.",
         }
     except Exception as exc:  # noqa: BLE001
         return {"ok": False, "error": "sync_failed", "detail": str(exc)[:500]}
@@ -389,6 +396,9 @@ def _proxy_tool(name: str, args: dict[str, Any]) -> Any:
         args["worker_source"] = str(root)
         args["worker_fingerprint"] = meta["fingerprint"]
     result = call_remote_tool(name, args, timeout=timeout)
+    if (name in {"analyze", "refactor"} and isinstance(result, dict)
+            and result.get("ok") and (job_id := result.get("job_id"))):
+        _job_roots[job_id] = root
     if name == "analyze" and isinstance(result, dict):
         result["synced"] = True
     return result
@@ -400,3 +410,4 @@ def reset_proxy_state() -> None:
     _session_id = None
     _req_id = 0
     _last_sync_root = None
+    _job_roots.clear()

@@ -577,6 +577,8 @@ def decisions_to_changesets(
                     path=unit.path,
                     symbol=unit.qualified_name,
                     unit_id=unit.id,
+                    analysis_start_line=unit.span.start_line,
+                    analysis_end_line=unit.span.end_line,
                 )
             )
         if not targets:

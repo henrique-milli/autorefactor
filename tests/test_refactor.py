@@ -224,3 +224,43 @@ def test_rescan_keeps_history_for_changed_ids_and_missing_findings(run):
     set_user_decision(out, renamed.id, None, expected=review_revision(stored))
     reconcile_queue(ws, out, [change("first")])
     assert load_queue(out)[0].status == ChangesetStatus.PENDING
+
+
+def test_locations_only_on_matching_checkout_and_tests_are_suggestions(run):
+    ws, out, _ = run
+    (ws / "test_first.py").write_text("def test_value(): pass")
+    write_run_identity(out, ws)
+    items = load_queue(out)
+    items[1].targets[0].analysis_start_line = 1
+    save_queue(out, items)
+    first = workflow.refactor(path=str(ws))
+    assert first["targets"][0]["analysis_start_line"] == 1
+    assert first["suggested_tests"] == ["test_first.py"]
+    assert "test_first.py" not in first["evidence_files"]
+    (ws / "first.py").write_text("\nvalue = 2")
+    again = workflow.refactor(job_id="scan")
+    assert "analysis_start_line" not in again["targets"][0]
+
+
+def test_planner_advice_is_bounded_and_cannot_approve():
+    import json
+    from types import SimpleNamespace
+
+    from autorefactor.engine.analyze import _add_planner_advice
+
+    items = [change(str(i)) for i in range(25)]
+    items[0].targets[0].unit_id = "source"
+    batches = []
+
+    def chat(system, user):
+        batch = json.loads(user)
+        batches.append(batch)
+        return {"advice": {row["id"]: "Check fallback" for row in batch}, "user_decision": "proceed"}
+
+    _add_planner_advice(SimpleNamespace(chat_json=chat), items,
+                        [SimpleNamespace(id="source", source_snippet="x" * 1000)])
+    assert [len(batch) for batch in batches] == [12, 12]
+    assert len(batches[0][0]["targets"][0]["excerpt"]) == 900
+    assert "Check fallback" in items[0].brief
+    assert items[0].user_decision is None
+    assert items[-1].brief == "24"

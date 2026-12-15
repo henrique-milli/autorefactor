@@ -172,3 +172,54 @@ def test_similarity_records_sim_code_metric() -> None:
     assert "sim_code" in findings[0].metrics
     assert "sim_full" in findings[0].metrics
     assert findings[0].metrics["sim_code"] > 0.5
+
+
+def test_repeated_inputs_share_one_job_and_empty_units_clear_stale_views(tmp_path):
+    store = IndexStore(tmp_path / "cache.db")
+    a = _fn(uid="a", snippet="return total")
+    b = _fn(uid="b", snippet="return total")
+    blank = _fn(uid="c", snippet=" ").model_copy(update={"embedding": [1.0]})
+    stats = {}
+    first, second, empty = embed_units([a, b, blank], StubProvider(), store, stats=stats)
+    assert stats["embed_jobs_total"] == 1
+    assert first.embedding == second.embeddings["code"] == second.embedding
+    assert not empty.embedding
+    stats = {}
+    embed_units([a.model_copy(update={"documentation": "New docs"})], StubProvider(), store, stats=stats)
+    assert stats["embed_cache_hits"] == 1
+    assert stats["embed_jobs_total"] == 2
+    store.close()
+
+
+def test_near_copy_with_distinct_arguments_is_not_a_deletion():
+    snippet = """def render_document(locale):
+    # The source document must remain specific to this route.
+    document = load_document("full")
+    localized = translate(document, locale)
+    return response(localized)
+"""
+    units = [
+        _fn(uid=key, path=f"{key}.py", qn=f"{key}.render_document",
+            snippet=snippet.replace("full", key)).model_copy(
+                update={"embedding": [1.0, 0.0], "embeddings": {"code": [1.0, 0.0]}}
+            )
+        for key in ("full", "mini")
+    ]
+    findings = emit_similarity_findings(
+        units, kinds={UnitKind.FUNCTION}, goal=AnalysisGoal.METHOD_SIMILARITY,
+        sensor="sim.method", threshold=0.8, max_pairs=5,
+    )
+    assert [f.action_hint.value for f in findings] == ["extract_shared"]
+
+
+def test_skip_short_same_repo_wrappers():
+    source = "export async function generateMetadata({ params }: Props) {\n  const { locale } = await params;\n  return pageSocialMetadata(LOGICAL, locale);\n}"
+    units = [
+        _fn(uid=key, path=f"{key}.ts", qn=f"{key}.generateMetadata", snippet=source)
+        .model_copy(update={"embedding": [1.0, 0.0]})
+        for key in ("terms", "privacy")
+    ]
+    assert not emit_similarity_findings(
+        units, kinds={UnitKind.FUNCTION}, goal=AnalysisGoal.METHOD_SIMILARITY,
+        sensor="sim.method", threshold=0.8, max_pairs=5,
+    )

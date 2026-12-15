@@ -74,7 +74,16 @@ Configure your editor's stdio MCP using the absolute path to this clone's virtua
 
 Ask the agent to “use autorefactor to find and apply obvious refactors, then run tests.”
 The agent calls `refactor(path="/absolute/project")` once, then repeats `refactor` with
-the returned `job_id`. Each response tells it what to do next.
+the returned `job_id`. After a client restart, include the original `path` again.
+The proxy binds jobs to their checkout and reuses an unchanged server snapshot,
+including for explicit analysis. Each response tells the agent what to do next.
+
+Use `analysis_start_line` and `analysis_end_line` on targets to navigate a matching
+checkout. If the checkout has changed, locate the symbol again. The response lists
+nearby `suggested_tests` by filename. Read them before claiming coverage.
+Decline false positives with evidence, including similar adapters that deliberately
+bind different behavior. Reserve approval for consequential choices and gated work.
+
 
 | Phase | Agent action |
 | --- | --- |
@@ -108,7 +117,14 @@ For local embeddings, run Ollama and select **Local agent** in Settings. This us
 
 The main settings are `chat_backend` (`agent`, `http`, `none`), `embed_backend` (`local`, `http`, `none`), and `describe_mode` (`raw`, `describe`). Outside the image, defaults use cloud HTTP providers and require a key. `--skip-llm` uses synthetic providers for testing; use `--offline` for a real scan without provider calls.
 
-Set `AUTOREFACTOR_PLANNER_ADVICE=1` with HTTP chat to include advisory evidence summaries and possible overlaps in queue briefs.
+The embedding cache keys each distinct input by text and model, across units and views.
+The first scan after upgrading repopulates this cache. Identical code and full vectors
+do not count as independent signals.
+
+Set `AUTOREFACTOR_PLANNER_ADVICE=1` with HTTP chat for source-based review of the
+first 24 proposals in batches of 12. Each candidate includes up to three excerpts of
+900 characters each. Advice highlights behavior to preserve, false positives and
+regression scenarios. It cannot grant approval or change a queue decision.
 
 Configuration is stored in `~/.autorefactor/config.toml`, with workspace overrides in `.autorefactor.toml`. See [.env.example](.env.example) for environment options and [runtime backends](docs/runtime-backends.md) for details. Keep the engine and UI on localhost: neither has authentication.
 

@@ -19,6 +19,8 @@ class ChangesetTarget(BaseModel):
     path: str
     symbol: str | None = None
     unit_id: str | None = None
+    analysis_start_line: int | None = None
+    analysis_end_line: int | None = None
 
 
 class Changeset(BaseModel):

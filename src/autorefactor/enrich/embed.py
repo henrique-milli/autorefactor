@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Callable
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from typing import TYPE_CHECKING
 
 from autorefactor.domain import CodeUnit, UnitKind, content_hash
@@ -77,12 +77,16 @@ def embedding_cache_key(
     *,
     embed_model: str,
     view: str = PRIMARY_VIEW,
-    describe_mode: str | None = None,  # noqa: ARG001 — kept for call-site compat
+    describe_mode: str | None = None,
 ) -> str:
-    """Invalidate when source facets, description, view, or model change."""
+    """Cache the exact provider input across units and views."""
     text = compose_embed_text(unit, view)
-    text_hash = content_hash(text or "-")
-    return f"{unit.content_hash}:{view}:{text_hash}:{embed_model}"
+    return _input_key(text, embed_model)
+
+
+def _input_key(text: str, embed_model: str) -> str:
+    text_hash = content_hash(text)
+    return f"input:{text_hash}:{embed_model}"
 
 
 # Back-compat alias used by older tests
@@ -110,11 +114,6 @@ def embed_units(
         return units
 
     model = embed_model or getattr(provider, "embed_model", None) or "default"
-    mode = (describe_mode or "raw").strip().lower()
-    if mode in {"embed_only", "index"}:
-        mode = "raw" if mode == "embed_only" else "describe"
-    _ = mode  # description already on unit when describe ran
-
     chunk_size = batch_size
     if chunk_size is None:
         chunk_size = getattr(provider, "embed_batch_size", None)
@@ -142,32 +141,32 @@ def embed_units(
     stats_out.setdefault("embed_batch_size", chunk_size)
 
     by_id = {u.id: u for u in units}
-    # Collect (unit_id, view, text) needing embed
-    jobs: list[tuple[str, str, str]] = []
+    # A raw unit without documentation has identical full and code views.
+    consumers: dict[str, list[tuple[str, str]]] = {}
     for unit in targets:
-        views_hit: dict[str, list[float]] = dict(unit.embeddings or {})
-        primary = unit.embedding
+        by_id[unit.id] = unit.model_copy(update={"embedding": None, "embeddings": {}})
         for view in ALL_VIEWS:
             text = compose_embed_text(unit, view)
-            if view != PRIMARY_VIEW and not text.strip():
-                continue
-            if not text.strip() and view == PRIMARY_VIEW:
-                text = (unit.source_snippet or "")[:2000]
-            key = embedding_cache_key(unit, embed_model=model, view=view)
-            cached = store.get_embedding(key, model) if store is not None else None
-            if cached is not None:
-                stats_out["embed_cache_hits"] += 1
-                if view == PRIMARY_VIEW:
-                    primary = cached
-                else:
-                    views_hit[view] = cached
-                continue
-            stats_out["embed_cache_misses"] += 1
-            jobs.append((unit.id, view, text or " "))
+            if text.strip():
+                consumers.setdefault(text, []).append((unit.id, view))
 
-        by_id[unit.id] = unit.model_copy(
-            update={"embedding": primary, "embeddings": views_hit}
-        )
+    def assign(text: str, vector: list[float]) -> None:
+        for uid, view in consumers[text]:
+            if view == PRIMARY_VIEW:
+                by_id[uid].embedding = vector
+            else:
+                by_id[uid].embeddings[view] = vector
+
+    jobs: list[str] = []
+    for text, destinations in consumers.items():
+        key = _input_key(text, model)
+        cached = store.get_embedding(key, model) if store is not None else None
+        if cached is None:
+            stats_out["embed_cache_misses"] += len(destinations)
+            jobs.append(text)
+        else:
+            stats_out["embed_cache_hits"] += len(destinations)
+            assign(text, cached)
 
     if jobs:
         stats_out["embed_jobs_total"] = len(jobs)
@@ -181,9 +180,8 @@ def embed_units(
         chunks = [jobs[start : start + chunk_size] for start in range(0, len(jobs), chunk_size)]
         stats_out["embed_batches_sent"] = len(chunks)
 
-        def _embed_chunk(chunk: list[tuple[str, str, str]]) -> list[list[float]]:
-            texts = [t for _, _, t in chunk]
-            vectors = provider.embed_texts(texts)
+        def _embed_chunk(chunk: list[str]) -> list[list[float]]:
+            vectors = provider.embed_texts(chunk)
             if len(vectors) != len(chunk):
                 raise RuntimeError(
                     f"Embedding count mismatch: got {len(vectors)} for {len(chunk)} texts"
@@ -191,23 +189,15 @@ def embed_units(
             return vectors
 
         def _apply_chunk(
-            chunk: list[tuple[str, str, str]],
+            chunk: list[str],
             vectors: list[list[float]],
             *,
             done_before: int,
         ) -> int:
-            for (uid, view, _text), vector in zip(chunk, vectors, strict=True):
-                unit = by_id[uid]
-                emb_map = dict(unit.embeddings or {})
-                if view == PRIMARY_VIEW:
-                    unit = unit.model_copy(update={"embedding": vector, "embeddings": emb_map})
-                else:
-                    emb_map[view] = vector
-                    unit = unit.model_copy(update={"embeddings": emb_map})
-                by_id[uid] = unit
+            for text, vector in zip(chunk, vectors, strict=True):
+                assign(text, vector)
                 if store is not None:
-                    key = embedding_cache_key(unit, embed_model=model, view=view)
-                    store.put_embedding(key, model, vector)
+                    store.put_embedding(_input_key(text, model), model, vector)
             done = done_before + len(chunk)
             if on_progress is not None:
                 on_progress(done, len(jobs))
@@ -216,12 +206,9 @@ def embed_units(
         done = 0
         if concurrency > 1 and len(chunks) > 1:
             with ThreadPoolExecutor(max_workers=min(concurrency, len(chunks))) as pool:
-                futures = {
-                    pool.submit(_embed_chunk, chunk): (idx, chunk)
-                    for idx, chunk in enumerate(chunks)
-                }
-                for fut in futures:
-                    idx, chunk = futures[fut]
+                futures = {pool.submit(_embed_chunk, chunk): chunk for chunk in chunks}
+                for fut in as_completed(futures):
+                    chunk = futures[fut]
                     vectors = fut.result()
                     done = _apply_chunk(chunk, vectors, done_before=done)
         else:

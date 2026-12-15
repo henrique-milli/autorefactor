@@ -86,15 +86,4 @@ def collapse_findings_by_unit_set(findings: list[Finding]) -> list[Finding]:
             continue
         # Subset vanity split under a larger clone set already covered by intersection
         kept.append(f)
-
-    # Phase 3: drop vanity splits whose unit set is a subset of another kept finding's
-    # clone units (exact key already collapsed; this catches structure-only singles
-    # under multi-unit clone pairs).
-    clone_sets = [_unit_key(f) for f in kept if _is_clone_track(f) and f.action_hint in _CLONE_ACTIONS]
-    final: list[Finding] = []
-    for f in kept:
-        key = _unit_key(f)
-        if _is_vanity_split(f) and any(key and key <= cs for cs in clone_sets):
-            continue
-        final.append(f)
-    return final
+    return kept

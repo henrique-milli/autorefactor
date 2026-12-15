@@ -657,7 +657,7 @@ def write_metrics_and_report(
 
     # Visuals early (after exec brief) with captions
     caption_by_name = {
-        "embeddings_tsne.png": (
+        "embeddings.png": (
             "2D projection of unit embeddings; stars = queue targets; lines = clone-pair "
             "edges. Interactive 3D deferred to report UI."
         ),
@@ -667,7 +667,7 @@ def write_metrics_and_report(
         "changesets_by_goal.png": "Queue composition by analysis goal (secondary).",
     }
     preferred_visual_order = [
-        "embeddings_tsne.png",
+        "embeddings.png",
         "debt_components.png",
         "upside_by_changeset.png",
         "changesets_by_action.png",

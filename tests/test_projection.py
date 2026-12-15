@@ -74,3 +74,9 @@ def test_projection_has_z_and_graph_edge(tmp_path: Path) -> None:
 def test_projection_none_when_too_few_embeddings() -> None:
     units = [_unit("a", [1.0, 0.0]), _unit("b", [0.0, 1.0])]
     assert build_projection_payload(units, []) is None
+
+
+def test_offline_rescan_removes_stale_projection(tmp_path):
+    (tmp_path / "projection.json").write_text("stale")
+    write_projection_artifacts(tmp_path, [], [])
+    assert not (tmp_path / "projection.json").exists()

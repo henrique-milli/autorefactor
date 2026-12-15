@@ -98,7 +98,7 @@ class FingerprintCloneSensor:
                 continue
             action = (
                 SuggestedAction.DELETE_DUPLICATE
-                if score >= 0.92
+                if a.source_snippet == b.source_snippet
                 else SuggestedAction.EXTRACT_SHARED
             )
             if action == SuggestedAction.EXTRACT_SHARED and min(_loc(a), _loc(b)) >= 15:

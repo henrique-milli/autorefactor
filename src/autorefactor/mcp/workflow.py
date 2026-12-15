@@ -170,6 +170,22 @@ def _finish(
     return None
 
 
+def _nearby_tests(targets: set[str], files: dict[str, str]) -> list[str]:
+    """Suggest existing sibling tests only. A matching name is not coverage."""
+    matches = set()
+    for target in targets:
+        path = Path(target)
+        stems = (f"test_{path.stem}", f"{path.stem}_test", f"{path.stem}.test",
+                 f"{path.stem}.spec", f"{path.stem}Test")
+        for stem in stems:
+            name = stem + path.suffix
+            for folder in (path.parent, path.parent / "tests", path.parent / "__tests__"):
+                candidate = (folder / name).as_posix()
+                if candidate in files:
+                    matches.add(candidate)
+    return sorted(matches)[:8]
+
+
 def _next_edit(out: Path, items: list[Changeset], checkout: str, threshold: float) -> dict:
     selected = queue_store(out).next_pending(min_confidence=threshold, items=items)
     item = selected.changeset
@@ -316,6 +332,13 @@ def refactor(
                         _submit_review(ws, items, history, item, result, files, checkout, threshold)
                     history[-1].request = request
             reply.update(_next_edit(out, items, checkout, threshold))
+            if reply["phase"] in {"review", "edit"}:
+                selected = next(row for row in items if row.id == reply["item_id"])
+                reply["suggested_tests"] = _nearby_tests(target_files(ws, selected), files)
+                if analyzed != checkout:
+                    for target in reply["targets"]:
+                        target.pop("analysis_start_line", None)
+                        target.pop("analysis_end_line", None)
     except ValueError as exc:
         return {**reply, "ok": False, "error": "validation_failed", "detail": str(exc)}
     if reply["phase"] == "finished":

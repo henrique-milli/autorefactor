@@ -266,9 +266,9 @@ def test_visual_smoke_tsne_clone_edges(tmp_path: Path) -> None:
         metrics_delta={"estimated_loc_removed": 8, "loc_under_review": 20},
     )
     out = tmp_path / "visuals"
-    path = write_embedding_projection(out / "embeddings_tsne.png", units, [cs])
+    path = write_embedding_projection(out / "embeddings.png", units, [cs])
     assert path is not None
-    assert (out / "embeddings_tsne.png").is_file()
+    assert (out / "embeddings.png").is_file()
 
     metrics = estimate_metrics(units=units, findings=[], confirmed=[], changesets=[cs])
     report_dir = tmp_path / "report"
@@ -276,7 +276,7 @@ def test_visual_smoke_tsne_clone_edges(tmp_path: Path) -> None:
         report_dir / "visuals", units, [cs], metrics=metrics, report_dir=report_dir
     )
     names = {Path(p).name for p in paths}
-    assert "embeddings_tsne.png" in names
+    assert "embeddings.png" in names
     assert "debt_components.png" in names
     assert "upside_by_changeset.png" in names
     assert (report_dir / "projection.json").is_file()

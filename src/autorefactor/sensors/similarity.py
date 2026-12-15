@@ -548,7 +548,7 @@ def emit_similarity_findings(
                     )
                 )
                 # Light boost when code-view agrees with primary (full) match
-                if sim_code >= threshold - 0.02:
+                if (code_a != a.embedding or code_b != b.embedding) and sim_code >= threshold - 0.02:
                     sim = min(1.0, sim + 0.04)
             # Same-file pairs may still be structural clones with mediocre embeddings
             if sim < soft_threshold and not same_path:
@@ -593,6 +593,9 @@ def emit_similarity_findings(
                 break
             a, b = group[i], group[j]
             if a.repo == b.repo and a.qualified_name == b.qualified_name:
+                continue
+            # Tiny same-repo wrappers often bind different module constants.
+            if not cross and kind == UnitKind.FUNCTION and max(_loc(a), _loc(b)) <= 4:
                 continue
             distinct_handlers = _distinct_exception_handler_pair(a, b)
             if not distinct_handlers and return_semantics_differ(
@@ -642,7 +645,10 @@ def emit_similarity_findings(
                 can_delete = False
                 can_merge = False
             if can_delete:
-                action = SuggestedAction.DELETE_DUPLICATE
+                action = (
+                    SuggestedAction.DELETE_DUPLICATE if a.source_snippet == b.source_snippet
+                    else SuggestedAction.EXTRACT_SHARED
+                )
                 title = f"Near-copy {kind.value}: {a.qualified_name} ≈ {b.qualified_name}"
             elif can_extract:
                 action = SuggestedAction.EXTRACT_SHARED
@@ -678,7 +684,7 @@ def emit_similarity_findings(
                 severity=Severity.HIGH if source_sim >= delete_source or sim >= 0.92 else Severity.MEDIUM,
                 title=title,
                 evidence=(
-                    f"kind={kind.value} cosine={sim:.3f} full={sim_full:.3f} "
+                    f"kind={kind.value} score={sim:.3f} full={sim_full:.3f} "
                     f"code={sim_code:.3f} name={name_sim:.3f} "
                     f"source={source_sim:.3f} shape={shape_sim:.3f} repos={a.repo},{b.repo}"
                     + (
@@ -693,7 +699,7 @@ def emit_similarity_findings(
                 action_hint=action,
                 score=max(sim, source_sim, shape_sim),
                 metrics={
-                    "cosine": sim,
+                    "cosine": sim_full,
                     "sim_full": sim_full,
                     "sim_code": sim_code,
                     "name_similarity": name_sim,
