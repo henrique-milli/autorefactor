@@ -264,3 +264,15 @@ def test_planner_advice_is_bounded_and_cannot_approve():
     assert "Check fallback" in items[0].brief
     assert items[0].user_decision is None
     assert items[-1].brief == "24"
+
+
+def test_reviewed_local_split_resolves_score_but_not_security(run):
+    ws, out, _ = run
+    (ws / "test_first.py").write_text("def test_value(): pass")
+    save_queue(out, [change("first", confidence=0.5)])
+    task = workflow.refactor(path=str(ws))
+    assert review(task, evidence=["first.py", "test_first.py"])["phase"] == "edit"
+    save_queue(out, [change("first", confidence=0.5, metrics_delta={"kind": "missing_rls"})])
+    task = workflow.refactor(path=str(ws))
+    assert review(task, evidence=["first.py", "test_first.py"])["phase"] == "finished"
+    assert load_queue(out)[0].disposition == "needs_approval"

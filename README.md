@@ -126,6 +126,23 @@ first 24 proposals in batches of 12. Each candidate includes up to three excerpt
 900 characters each. Advice highlights behavior to preserve, false positives and
 regression scenarios. It cannot grant approval or change a queue decision.
 
+For autonomous triage, set `AUTOREFACTOR_PLANNER_ADVICE=challenge` on the HTTP
+chat engine and run `refactor(path="/absolute/project", refresh=true)`. This
+replaces advisory mode. Up to 320 eligible proposals are reviewed in batches
+of 16, with four requests in flight. Each request includes source excerpts
+from up to three targets per proposal. The cache is scoped to the run, model,
+prompt and source evidence.
+
+The model can recommend keeping or dismissing a proposal. Dismissals remain
+visible as skipped items with reasons. They expire on a rescan without challenge
+mode and never override recorded user decisions. Unanswered proposals remain
+available to the agent. Security findings and prerequisites stay outside this
+filter. See `pipeline.challenge` in the report metrics for counts.
+
+The host agent still reviews retained work and validates edits. A local split
+gated only by its numeric score can proceed when the agent selects `ready`
+and cites the target and a separate test file. Other approval rules still apply.
+
 Configuration is stored in `~/.autorefactor/config.toml`, with workspace overrides in `.autorefactor.toml`. See [.env.example](.env.example) for environment options and [runtime backends](docs/runtime-backends.md) for details. Keep the engine and UI on localhost: neither has authentication.
 
 ## Development

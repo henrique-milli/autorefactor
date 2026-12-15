@@ -73,7 +73,10 @@ def estimate_metrics(
         for f in confirmed
         if not f.valid and "Dropped during plan" in (f.reasoning or "")
     ]
-    with_targets = [cs for cs in changesets if cs.targets]
+    with_targets = [
+        cs for cs in changesets if cs.targets
+        and cs.status in {ChangesetStatus.PENDING, ChangesetStatus.IN_PROGRESS}
+    ]
     est_loc = sum(int(cs.metrics_delta.get("estimated_loc_removed") or 0) for cs in with_targets)
     loc_under_review = sum(int(cs.metrics_delta.get("loc_under_review") or 0) for cs in with_targets)
     baseline_loc = max(1, loc)

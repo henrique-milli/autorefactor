@@ -132,7 +132,15 @@ def _submit_review(
                for dep_id in item.depends_on):
             raise ValueError("Complete the prerequisites first.")
         needs_approval, gate = changeset_needs_hitl(item, threshold, queue=items)
-        if needs_approval:
+        # A score is a triage signal. Only the reviewing agent can resolve it,
+        # and only for a local split with cited source and tests.
+        targets = target_files(ws, item)
+        reviewed_split = (
+            gate in {"low_confidence", "threshold_band"} and item.action == "split"
+            and len(targets) == 1 and targets.issubset(evidence)
+            and any(path not in targets and looks_like_test_path(path) for path in evidence)
+        )
+        if needs_approval and not reviewed_split:
             disposition = "needs_approval"
     record_decision(history, item, disposition, "agent", reason.strip(), evidence, gate=gate)
 

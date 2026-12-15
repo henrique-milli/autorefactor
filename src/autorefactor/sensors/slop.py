@@ -494,7 +494,7 @@ class SlopSensor:
             metadata={"kind": "workspace_slop"},
             known_ids=known,
         )
-        if summary:
+        if summary and pairs:
             findings.append(summary)
 
         findings.extend(identity_findings)

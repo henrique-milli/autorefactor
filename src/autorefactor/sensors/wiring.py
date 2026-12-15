@@ -96,7 +96,12 @@ def _package_json_targets(repo: Path) -> list[tuple[str, str]]:
         for name, cmd in scripts.items():
             if not isinstance(cmd, str):
                 continue
-            for token in cmd.split():
+            tokens = cmd.split()
+            # Playwright positional arguments are test filters resolved by
+            # the runner against its configured testDir, not package entries.
+            if tokens[:2] == ["playwright", "test"]:
+                continue
+            for token in tokens:
                 if token.startswith("-") or "=" in token or "$" in token or "*" in token:
                     continue
                 if token.endswith(_TS_ENTRY_EXTS):

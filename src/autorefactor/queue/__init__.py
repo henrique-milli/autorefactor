@@ -65,6 +65,8 @@ def changed_evidence(
 
 
 def _legacy_decision(item: Changeset) -> QueueDecision | None:
+    if item.status.value == "skipped" and not item.disposition and item.metrics_delta.get("challenge") == "dismiss":
+        return None
     disposition = item.disposition or {
         "done": "implemented", "skipped": "declined", "blocked": "deferred",
     }.get(item.status.value)
@@ -108,6 +110,7 @@ def reconcile_queue(
                     "status": DECISION_STATUS["reset"], "disposition": None, "notes": "",
                     "user_decision": None, "review_evidence": [], "reopened": None,
                 }))
+        prerequisites = {dep for item in changesets for dep in item.depends_on}
         reusable = [row for row in history if row.disposition != "ready"]
         by_key = {row.finding_key: row for row in reusable}
         by_id = {row.item_id: row for row in reusable}
@@ -124,6 +127,11 @@ def reconcile_queue(
                 row = exact
             if row is None and new_keys[legacy_key] == 1:
                 row = by_key.get(legacy_key)
+            # A model dismissal belongs only to this scan, never to decision history.
+            if (row is None and item.metrics_delta.get("challenge") == "dismiss"
+                    and not item.depends_on and item.id not in prerequisites):
+                item.status = DECISION_STATUS["declined"]
+                item.notes = item.metrics_delta["challenge_reason"]
             if row is None or row.disposition == "reset":
                 continue
             if row.files:

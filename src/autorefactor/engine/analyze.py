@@ -294,7 +294,13 @@ def run_analyze(
         findings, units, None,
         max_component_size=max(1, int(config.max_plan_component_size or 8)),
     )
-    if chat_backend == "http" and os.getenv("AUTOREFACTOR_PLANNER_ADVICE") == "1":
+    challenge_stats = {}
+    if chat_backend == "http" and os.getenv("AUTOREFACTOR_PLANNER_ADVICE") == "challenge":
+        from autorefactor.plan.challenge import challenge
+
+        challenge_stats = challenge(provider, changesets, units, config.llm_model,
+                                    layout.out_dir / "cache" / "challenge.json", report)
+    elif chat_backend == "http" and os.getenv("AUTOREFACTOR_PLANNER_ADVICE") == "1":
         report("plan", 85, "Reviewing source excerpts for up to 24 candidates")
         _add_planner_advice(provider, changesets, units)
     if workspace_content_fingerprint(config.workspace) != analyzed_fingerprint:
@@ -370,6 +376,7 @@ def run_analyze(
             "extract": extract_stats,
             "describe": describe_stats,
             "embed": embed_stats,
+            "challenge": challenge_stats,
         },
     )
     report("report", 95, "Generating report and embedding map")

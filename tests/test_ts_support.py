@@ -196,7 +196,7 @@ def test_package_json_targets_and_resolvable(tmp_path: Path) -> None:
             {
                 "main": "./dist/index.js",
                 "module": "./src/index.mjs",
-                "scripts": {"start": "node scripts/server.ts", "test": "vitest"},
+                "scripts": {"start": "node scripts/server.ts", "test": "vitest", "smoke": "playwright test -c dev/config.ts smoke.spec.ts"},
             }
         ),
     )
@@ -207,6 +207,7 @@ def test_package_json_targets_and_resolvable(tmp_path: Path) -> None:
     assert targets["main"] == "./dist/index.js"
     assert targets["module"] == "./src/index.mjs"
     assert targets["scripts.start"] == "scripts/server.ts"
+    assert "scripts.smoke" not in targets
     assert "scripts.test" not in targets  # bare command, not a file target
 
     assert _entry_target_resolvable(repo, "./dist/index.js")  # build output
