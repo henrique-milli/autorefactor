@@ -197,6 +197,7 @@ def test_report_md_roi_sections(tmp_path: Path) -> None:
         targets=[ChangesetTarget(repo="alpha", path="u1.py", unit_id="u1")],
         metrics_delta={"estimated_loc_removed": 12, "loc_under_review": 24, "goal": "method_similarity"},
     )
+    cs.metrics_delta["challenge_reason"] = "Reuse the parser and preserve empty inputs."
     metrics = estimate_metrics(units=units, findings=[], confirmed=[], changesets=[cs])
     report_dir = tmp_path / "report"
     write_metrics_and_report(report_dir, metrics=metrics, changesets=[cs], visual_paths=[])
@@ -204,7 +205,9 @@ def test_report_md_roi_sections(tmp_path: Path) -> None:
     assert "## Executive brief" in md
     assert "## Agent economics" in md
     assert "## Technical debt snapshot" in md
-    assert "## Top opportunities (by value score)" in md
+    top = md.split("## Top opportunities (by value score)")[1].split("## Full queue")[0]
+    assert "Delete duplicate helper in `u1.py`" in top
+    assert "Reuse the parser and preserve empty inputs." in top
     assert md.index("## Executive brief") < md.index("## Agent economics")
     assert md.index("## Agent economics") < md.index("## Technical debt snapshot")
     # No thrice-repeated upside dump / old detail list

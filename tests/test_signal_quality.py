@@ -6,10 +6,12 @@ import numpy as np
 
 from autorefactor.config import AutorefactorConfig
 from autorefactor.domain import (
+    AnalysisGoal,
     CodeSpan,
     CodeUnit,
     CoverageFileStat,
     CoverageSnapshot,
+    SuggestedAction,
     UnitKind,
     content_hash,
     unit_id,
@@ -20,7 +22,6 @@ from autorefactor.sensors.coverage import CoverageSensor
 from autorefactor.sensors.placement import PlacementSensor
 from autorefactor.sensors.similarity import _is_low_signal, emit_similarity_findings
 from autorefactor.sensors.structure import StructureSensor
-from autorefactor.domain import AnalysisGoal, SuggestedAction
 
 
 def _emb(*vals: float) -> list[float]:
@@ -650,7 +651,7 @@ def test_structure_long_function_threshold_50_skips_tests() -> None:
         AnalysisContext(
             workspace=Path("/tmp"),
             repos=(Path("/tmp/demo"),),
-            units=tuple([long_main, short_main, long_test, large_file]),
+            units=(long_main, short_main, long_test, large_file),
             config=cfg,
             focus="balanced",
         )
@@ -754,7 +755,7 @@ def test_coverage_skips_application_and_exceptions_prefers_file() -> None:
     ctx = AnalysisContext(
         workspace=Path("/tmp"),
         repos=(Path("/tmp/demo"),),
-        units=tuple([app_file, app_mod, exc_file, svc_file]),
+        units=(app_file, app_mod, exc_file, svc_file),
         config=AutorefactorConfig(skip_llm=True, coverage_threshold=80.0),
         focus="balanced",
         coverage=snap,
@@ -974,7 +975,7 @@ def test_large_file_requires_second_signal() -> None:
         AnalysisContext(
             workspace=Path("/tmp"),
             repos=(Path("/tmp/demo"),),
-            units=tuple([cohesive, busy_file, *kids]),
+            units=(cohesive, busy_file, *kids),
             config=cfg,
             focus="balanced",
         )
@@ -1036,7 +1037,10 @@ def test_boilerplate_dto_converter_not_flagged_long() -> None:
 
 
 def test_domain_divergence_skips_extract_shared() -> None:
-    from autorefactor.sensors.similarity import domain_token_divergence, emit_similarity_findings
+    from autorefactor.sensors.similarity import (
+        domain_token_divergence,
+        emit_similarity_findings,
+    )
 
     a_src = (
         "void processBonusBalance() {\n"
@@ -1175,3 +1179,18 @@ def test_similarity_scales_past_naive_pairwise_without_missing_clone() -> None:
     elapsed = time.perf_counter() - t0
     assert elapsed < 8.0, f"similarity too slow on 252 units: {elapsed:.2f}s"
     assert any(a.id in f.unit_ids and b.id in f.unit_ids for f in findings)
+
+
+def test_container_size_signals_share_one_split() -> None:
+    for lines in (150, 600):
+        parent = _unit("file", path="src/Busy.ts", qn="Busy", kind=UnitKind.FILE, end=lines)
+        kids = [
+            _unit(f"f{i}", path=parent.path, qn=f"Busy.f{i}", parent_id=parent.id)
+            for i in range(30)
+        ]
+        findings = StructureSensor().collect(_ctx([parent, *kids], large_file_lines=280))
+        splits = [f for f in findings if f.unit_ids[0] == parent.id]
+        assert len(splits) == 1
+        assert splits[0].metrics["child_count"] == 30
+        assert "30 child functions/types" in splits[0].evidence
+        assert ("lines" in splits[0].metrics) == (lines >= 280)

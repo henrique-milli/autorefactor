@@ -67,43 +67,19 @@ def _is_boilerplate_fn(unit: CodeUnit) -> bool:
     snippet = unit.source_snippet or ""
     lines = max(1, snippet.count("\n") + 1)
     catches = len(_CATCH_RE.findall(snippet))
-    if catches >= 2 and catches * 8 >= lines:
-        return True
-    return False
+    return catches >= 2 and catches * 8 >= lines
 
 
 def _large_file_second_signal(
-    file_unit: CodeUnit,
-    units: list[CodeUnit],
-    lines: int,
-    max_file: int,
+    members: list[CodeUnit], lines: int, max_file: int,
 ) -> str | None:
-    """Return evidence label for a second cohesion signal, or None if size-only."""
+    if len(members) >= 12:
+        return f"{len(members)} child functions/types in file"
+    types = sum(member.kind == UnitKind.TYPE for member in members)
+    if types >= 2:
+        return f"{types} types in file"
     if lines >= max_file * 2:
         return f"extreme size {lines} lines (>= {max_file * 2})"
-    path = file_unit.path
-    repo = file_unit.repo
-    children = [
-        u
-        for u in units
-        if u.repo == repo
-        and u.path == path
-        and u.kind in {UnitKind.FUNCTION, UnitKind.TYPE}
-        and u.id != file_unit.id
-    ]
-    if len(children) >= 12:
-        return f"{len(children)} child functions/types in file"
-    types = [u for u in children if u.kind == UnitKind.TYPE]
-    # Also count types whose parent is this file
-    types_on_path = [
-        u
-        for u in units
-        if u.repo == repo and u.path == path and u.kind == UnitKind.TYPE
-    ]
-    if len(types_on_path) >= 2:
-        return f"{len(types_on_path)} top-level types in file"
-    if len(types) >= 2:
-        return f"{len(types)} nested types in file"
     return None
 
 
@@ -127,6 +103,15 @@ class StructureSensor:
         findings: list[Finding] = []
         units = list(ctx.units)
 
+        by_file: dict[tuple[str, str], list[CodeUnit]] = defaultdict(list)
+        children: dict[str, list[CodeUnit]] = defaultdict(list)
+        for unit in units:
+            if unit.kind in {UnitKind.FUNCTION, UnitKind.TYPE}:
+                by_file[unit.repo, unit.path].append(unit)
+                if unit.parent_id:
+                    children[unit.parent_id].append(unit)
+
+        min_children = 25
         for unit in units:
             if unit.kind == UnitKind.FUNCTION:
                 if is_test_path(unit.path):
@@ -150,56 +135,46 @@ class StructureSensor:
                     )
                     if f:
                         findings.append(f)
-            elif unit.kind == UnitKind.FILE:
-                if is_test_path(unit.path):
-                    continue
-                lines = unit.span.end_line or ((unit.source_snippet or "").count("\n") + 1)
-                if lines < max_file:
-                    continue
-                second = _large_file_second_signal(unit, units, lines, max_file)
-                if second is None:
-                    continue
-                f = try_make_finding(
-                    id=content_hash(f"largefile:{unit.id}:{lines}"),
-                    goal=self.goal,
-                    sensor=self.id,
-                    severity=Severity.MEDIUM if lines < max_file * 2 else Severity.HIGH,
-                    title=f"Large file {unit.path}",
-                    evidence=f"{lines} lines (threshold {max_file}); second signal: {second}",
-                    unit_ids=[unit.id],
-                    action_hint=SuggestedAction.SPLIT,
-                    score=min(1.0, lines / (max_file * 2)),
-                    metrics={"lines": float(lines)},
-                    metadata={"second_signal": second},
-                    known_ids=known,
-                )
-                if f:
-                    findings.append(f)
+                continue
+            if unit.kind not in {UnitKind.FILE, UnitKind.TYPE, UnitKind.MODULE} or is_test_path(unit.path):
+                continue
 
-        # God modules
-        children: dict[str, list[CodeUnit]] = defaultdict(list)
-        by_id = {u.id: u for u in units}
-        min_children = 25
-        for unit in units:
-            if unit.parent_id and unit.kind in {UnitKind.FUNCTION, UnitKind.TYPE}:
-                children[unit.parent_id].append(unit)
-        for parent_id, kids in children.items():
-            if len(kids) < min_children:
+            # One split per container. Nested declarations inform file cohesion,
+            # but only direct children count toward the module threshold.
+            kids = children.get(unit.id, [])
+            crowded = len(kids) >= min_children
+            lines = unit.span.end_line or ((unit.source_snippet or "").count("\n") + 1)
+            second = None
+            if unit.kind == UnitKind.FILE and lines >= max_file:
+                second = _large_file_second_signal(by_file[unit.repo, unit.path], lines, max_file)
+            if not second and not crowded:
                 continue
-            parent = by_id.get(parent_id)
-            if not parent or parent.kind not in {UnitKind.MODULE, UnitKind.FILE, UnitKind.TYPE}:
-                continue
+
+            metrics = {}
+            if second:
+                metrics["lines"] = float(lines)
+                evidence = f"{lines} lines (threshold {max_file}); second signal: {second}"
+            else:
+                evidence = f"{len(kids)} child functions/types (threshold {min_children})"
+            if crowded:
+                metrics["child_count"] = float(len(kids))
+            high = (second and lines >= max_file * 2) or len(kids) > min_children * 2
+            score = max(
+                lines / (max_file * 2) if second else 0,
+                len(kids) / (min_children * 2) if crowded else 0,
+            )
             f = try_make_finding(
-                id=content_hash(f"god:{parent_id}:{len(kids)}"),
+                id=content_hash(f"largefile:{unit.id}:{lines}" if second else f"god:{unit.id}:{len(kids)}"),
                 goal=self.goal,
                 sensor=self.id,
-                severity=Severity.HIGH if len(kids) > min_children * 2 else Severity.MEDIUM,
-                title=f"Oversized module/type {parent.qualified_name}",
-                evidence=f"{len(kids)} child functions/types (threshold {min_children})",
-                unit_ids=[parent_id, *[k.id for k in kids[:20]]],
+                severity=Severity.HIGH if high else Severity.MEDIUM,
+                title=f"Large file {unit.path}" if second else f"Oversized module/type {unit.qualified_name}",
+                evidence=evidence,
+                unit_ids=[unit.id] if second else [unit.id, *[k.id for k in kids[:20]]],
                 action_hint=SuggestedAction.SPLIT,
-                score=min(1.0, len(kids) / (min_children * 2)),
-                metrics={"child_count": float(len(kids))},
+                score=min(1.0, score),
+                metrics=metrics,
+                metadata={"second_signal": second} if second else {},
                 known_ids=known,
             )
             if f:
@@ -663,9 +638,8 @@ def _misleading_catch_findings(
             continue
         path_lower = unit.path.replace("\\", "/").lower()
         qn_lower = unit.qualified_name.lower()
-        if "service" not in path_lower and "service" not in qn_lower:
-            if "client" not in path_lower and "client" not in qn_lower:
-                continue
+        if not any(term in path_lower or term in qn_lower for term in ("service", "client")):
+            continue
         snippet = unit.source_snippet or ""
         m = _MISLEADING_CATCH.search(snippet)
         if not m:

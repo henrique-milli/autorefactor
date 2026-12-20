@@ -246,6 +246,8 @@ def estimate_metrics(
         {
             "id": cs.id,
             "title": cs.title,
+            "target_path": cs.targets[0].path,
+            "challenge_reason": cs.metrics_delta.get("challenge_reason"),
             "action": cs.action,
             "goal": cs.metrics_delta.get("goal"),
             "estimated_loc_removed": int(cs.metrics_delta.get("estimated_loc_removed") or 0),
@@ -575,6 +577,12 @@ def warnings_from_analyzer_notes(notes: list[SensorReport]) -> list[str]:
     return out
 
 
+def _opportunity_title(row: dict) -> str:
+    title = row.get("title") or row.get("action") or "Refactor"
+    path = row.get("target_path")
+    return f"{title} in `{path}`" if path and path not in title else title
+
+
 def write_metrics_and_report(
     report_dir: Path,
     *,
@@ -647,9 +655,8 @@ def write_metrics_and_report(
     if top3:
         lines.append("- **Top upsides:**")
         for row in top3:
-            pe = row.get("plain_english") or row.get("upside") or "maintainability"
             lines.append(
-                f"  - {pe} (`{row.get('action')}`, value {float(row.get('value_score') or 0):.2f})"
+                f"  - {_opportunity_title(row)} (`{row.get('action')}`, value {float(row.get('value_score') or 0):.2f})"
             )
     else:
         lines.append("- Queue empty — no ranked upsides yet.")
@@ -798,14 +805,16 @@ def write_metrics_and_report(
     top = rows[:12]
     if top:
         for i, row in enumerate(top, 1):
-            pe = row.get("plain_english") or row.get("upside") or "maintainability"
+            reason = row.get("challenge_reason") or row.get("plain_english") or row.get("upside")
             kind = row.get("upside_kind") or "structure"
             vs = float(row.get("value_score") or 0)
             cross = " · cross-repo" if row.get("cross_repo") else ""
             lines.append(
-                f"{i}. {pe} — `{row.get('action')}` / `{kind}` "
+                f"{i}. {_opportunity_title(row)} — `{row.get('action')}` / `{kind}` "
                 f"(conf {float(row.get('confidence') or 0):.2f}, value {vs:.2f}{cross})"
             )
+            if reason:
+                lines.append(f"   {' '.join(reason.split())}")
     else:
         lines.append("- *(empty queue)*")
 
