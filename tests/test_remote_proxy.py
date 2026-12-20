@@ -20,11 +20,11 @@ def test_proxy_analyze_syncs_then_forwards(tmp_path: Path, monkeypatch) -> None:
 
     calls: list[tuple[str, dict | None]] = []
 
-    def fake_ensure(**kwargs):  # noqa: ANN003
+    def fake_ensure(**kwargs):
         calls.append(("ensure", kwargs))
         return {"ok": True, "file_count": 1}
 
-    def fake_call(name: str, arguments=None, **kwargs):  # noqa: ANN001
+    def fake_call(name: str, arguments=None, **kwargs):
         calls.append((name, arguments))
         return {"ok": True, "workspace": "active", "proxied": True, "tool": name}
 
@@ -84,7 +84,7 @@ def test_proxy_get_next_changeset_tolerates_file_count_drift(
     calls: list[tuple[str, dict | None]] = []
     sync_forces: list[bool] = []
 
-    def fake_ensure(*, force: bool = False, **kwargs):  # noqa: ANN003
+    def fake_ensure(*, force: bool = False, **kwargs):
         sync_forces.append(force)
         return {
             "ok": True,
@@ -100,7 +100,7 @@ def test_proxy_get_next_changeset_tolerates_file_count_drift(
             "file_count": 85,
         }
 
-    def fake_call(name: str, arguments=None, **kwargs):  # noqa: ANN001
+    def fake_call(name: str, arguments=None, **kwargs):
         calls.append((name, arguments))
         return {"ok": True, "tool": name, "changeset_id": "cs1"}
 
@@ -222,7 +222,7 @@ def test_proxy_non_product_host_path_uses_active(tmp_path: Path, monkeypatch) ->
 
     remote_calls: list[tuple[str, dict | None]] = []
 
-    def fake_call(name: str, arguments=None, **kwargs):  # noqa: ANN001
+    def fake_call(name: str, arguments=None, **kwargs):
         remote_calls.append((name, arguments))
         return {"ok": True, "background": True, "job_id": "xyz"}
 
@@ -285,11 +285,11 @@ def test_proxy_playbook_and_status_skip_sync(tmp_path: Path, monkeypatch) -> Non
     sync_calls: list[str] = []
     remote_calls: list[str] = []
 
-    def fake_ensure(**kwargs):  # noqa: ANN003
+    def fake_ensure(**kwargs):
         sync_calls.append("ensure")
         return {"ok": True, "file_count": 1}
 
-    def fake_call(name: str, arguments=None, **kwargs):  # noqa: ANN001
+    def fake_call(name: str, arguments=None, **kwargs):
         remote_calls.append(name)
         if name == "get_setup_requirements":
             return {"needs_setup": False, "requirements": []}
@@ -328,3 +328,36 @@ def test_resume_never_uploads_cwd_after_restart(monkeypatch):
     monkeypatch.setattr("autorefactor.mcp.remote.ensure_remote_workspace", lambda **kw: pytest.fail("upload"))
     result = proxy_tool("refactor", {"job_id": "old", "item_id": "i", "outcome": "done"})
     assert result["error"] == "sync_path_required"
+
+
+def test_explicit_status_checks_checkout_without_sync(tmp_path: Path, monkeypatch) -> None:
+    from autorefactor.mcp import remote
+
+    source = tmp_path / "source.py"
+    source.write_text("before")
+    status = {
+        "ok": True,
+        "sync_source": str(tmp_path),
+        "fresh": True,
+        "apply_safe": True,
+        "freshness": {"current_fingerprint": remote.workspace_content_fingerprint(tmp_path)},
+    }
+
+    def get_status(name, args, **kwargs):
+        assert name == "get_status" and args == {"workspace": "active"}
+        return status
+
+    monkeypatch.setattr(remote, "call_remote_tool", get_status)
+    monkeypatch.setattr(remote, "ensure_remote_workspace", lambda **kw: pytest.fail("unexpected upload"))
+    args = {"workspace": str(tmp_path)}
+    assert proxy_tool("get_status", args) == status
+    source.write_text("after")
+    changed = proxy_tool("get_status", args)
+    assert changed["error"] == "checkout_changed"
+    assert not changed["apply_safe"] and not changed["fresh"]
+    status["active_job"] = {"status": "running"}
+    status.update(fresh=False, apply_safe=False)
+    assert proxy_tool("get_status", args) == status
+    other = proxy_tool("get_status", {"workspace": str(tmp_path.parent)})
+    assert other["error"] == "workspace_mismatch"
+    assert "active_job" not in other

@@ -77,6 +77,9 @@ The agent calls `refactor(path="/absolute/project")` once, then repeats `refacto
 the returned `job_id`. After a client restart, include the original `path` again.
 The proxy binds jobs to their checkout and reuses an unchanged server snapshot,
 including for explicit analysis. Each response tells the agent what to do next.
+Use `get_status(workspace="/absolute/project")` to check a local checkout without uploading it.
+The proxy rejects a different active project or an outdated snapshot. Omit the workspace
+to inspect the server snapshot alone.
 
 Use `analysis_start_line` and `analysis_end_line` on targets to navigate a matching
 checkout. If the checkout has changed, locate the symbol again. The response lists

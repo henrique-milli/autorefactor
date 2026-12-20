@@ -354,6 +354,28 @@ def proxy_tool(name: str, arguments: dict[str, Any] | None = None) -> Any:
         return _proxy_tool(name, dict(arguments or {}))
 
 
+def _checkout_status(path: str, status: dict[str, Any]) -> dict[str, Any]:
+    """Validate a read-only status response without replacing the active workspace."""
+    root = Path(path).expanduser().resolve()
+    if status.get("sync_source") != str(root):
+        reason = "workspace_mismatch"
+    elif not root.is_dir():
+        reason = "checkout_missing"
+    elif status.get("active_job"):
+        return status
+    elif (status.get("freshness") or {}).get("current_fingerprint") != workspace_content_fingerprint(root):
+        reason = "checkout_changed"
+    else:
+        return status
+    return {
+        "ok": False,
+        "error": reason,
+        "fresh": False,
+        "apply_safe": False,
+        "next_step": "Check the project path and call analyze or refactor with that path.",
+    }
+
+
 def _proxy_tool(name: str, args: dict[str, Any]) -> Any:
     timeout = _timeout_for(name, args)
     if name in {"list_jobs", "save_config"}:
@@ -364,9 +386,13 @@ def _proxy_tool(name: str, args: dict[str, Any]) -> Any:
             return {"ok": True, "phase": "analyzing", "job_id": args["job_id"],
                     "percent": job.get("percent")}
     if name in {"get_status", "get_progress", "get_agent_playbook", "get_setup_requirements"}:
+        path = _extract_sync_path(args)
         args.pop("path", None)
         args["workspace"] = "active"
-        return call_remote_tool(name, args, timeout=timeout)
+        result = call_remote_tool(name, args, timeout=timeout)
+        if name == "get_status" and path and isinstance(result, dict) and result.get("ok"):
+            return _checkout_status(path, result)
+        return result
 
     try:
         if name == "refactor" and (job_id := args.get("job_id")):
